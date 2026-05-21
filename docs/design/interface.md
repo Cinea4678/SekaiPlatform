@@ -57,6 +57,18 @@ http://localhost:8080
 | Sync | GET | `/api/sync/jobs` | 同步任务列表 |
 | Sync | GET | `/api/sync/jobs/{syncJobId}` | 同步任务详情 |
 | Import | POST | `/api/import/translation-versions` | 批量导入历史译文 |
+| Claiming | GET | `/api/claiming/server-time` | 读取服务器时间 |
+| Claiming | GET | `/api/claiming/tasks` | 抢活任务列表 |
+| Claiming | GET | `/api/claiming/tasks/{claimTaskId}` | 抢活任务详情 |
+| Claiming | POST | `/api/claiming/tasks/{claimTaskId}/claim` | 按志愿顺序抢活任务职能名额 |
+| Claiming | GET | `/api/claiming/my-assignments` | 当前用户抢活结果 |
+| Claiming | GET | `/api/claiming/attempts` | 同租户所有任务抢活尝试记录 |
+| Claiming | GET | `/api/claiming/captcha/config` | 阿里云验证码客户端配置 |
+| Claiming Admin | POST | `/api/claiming/admin/tasks` | 创建抢活任务 |
+| Claiming Admin | PATCH | `/api/claiming/admin/tasks/{claimTaskId}` | 更新抢活任务 |
+| Claiming Admin | POST | `/api/claiming/admin/tasks/{claimTaskId}/publish` | 发布抢活任务 |
+| Claiming Admin | POST | `/api/claiming/admin/tasks/{claimTaskId}/cancel` | 取消抢活任务 |
+| Claiming Admin | GET | `/api/claiming/admin/attempts` | 管理员抢活审计日志 |
 
 ## 对象
 
@@ -72,6 +84,11 @@ http://localhost:8080
 | `TranslationLine` | 当前租户翻译行 |
 | `SearchHit` | 行级搜索命中 |
 | `SyncJob` | 同步任务 |
+| `ClaimTask` | 抢活任务 |
+| `ClaimTaskRole` | 抢活任务职能名额 |
+| `ClaimAssignment` | 任务抢活结果 |
+| `ClaimAttempt` | 抢活尝试日志 |
+| `ClaimAttemptChoice` | 抢活职能志愿项 |
 
 ## 登录和租户
 
@@ -193,3 +210,151 @@ GET /api/search?keyword=...&page=1&page_size=20
 - 同一租户同一剧情每次导入创建新的 `version_no`。
 - 任意项校验失败时整批不写入。
 - 事务提交后刷新对应译文搜索索引。
+
+## 抢活
+
+`GET /api/claiming/server-time` 返回服务端当前时间，用于客户端倒计时校准。
+
+`GET /api/claiming/tasks` 支持过滤：
+
+- `include_demo`：是否返回系统生成的 Demo 任务。
+- `role_key`。
+- `status`。
+
+规则：
+
+- 业务接口使用当前租户。
+- 普通用户只能读取 `published` 任务。
+- 管理员可以创建、编辑、发布和取消当前租户任务。
+- 每个任务最多包含翻译（合意）、校对、时轴、轴校、嵌字五个职能名额。
+- 管理员创建任务时可以取消不需要的职能。
+- 用户可以在同一任务中勾选多个职能，并设置志愿顺序。
+- 一次抢活提交按志愿顺序最多命中一个职能名额。
+- 职能名额抢活成功后写入 `ClaimAssignment`，普通任务和 Demo 任务使用同一张结果表。
+- 任务列表和抢活结果需要展示抢到用户的昵称。
+- `GET /api/claiming/my-assignments` 返回当前用户已抢到的任务和职能，包含普通任务和 Demo 任务。
+- `GET /api/claiming/attempts` 允许所有当前租户成员查看所有任务的抢活尝试记录，包含普通任务和 Demo 任务。
+- 普通抢活尝试记录接口只返回公开复盘字段，不返回验证码原始参数、AccessKey、完整 IP、Authorization Header 或原始敏感请求体。
+- Demo 任务由系统生成并写入同一套抢活表，验证码、排队、抢活判定、抢活结果和记录查询体验与普通任务一致。
+- 抢活请求必须传入 `captcha_verify_param`。
+- `captcha_verify_param` 必须原样从阿里云验证码客户端回调传给服务端。
+- 抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。
+- 后端把到达的抢活请求放入队列，由单线程消费者按到达序号逐个消费。
+
+抢活请求：
+
+```json
+{
+  "captcha_verify_param": "...",
+  "role_choices": [
+    {
+      "task_role_id": 1,
+      "preference_order": 1
+    },
+    {
+      "task_role_id": 2,
+      "preference_order": 2
+    }
+  ]
+}
+```
+
+抢活响应：
+
+```json
+{
+  "result": "succeeded",
+  "task_id": 1,
+  "attempt_id": 1,
+  "assigned_task_role_id": 1,
+  "assignment_id": 1,
+  "server_time": "2026-05-22T12:00:00Z"
+}
+```
+
+抢活结果：
+
+| 值 | 说明 |
+|---|---|
+| `succeeded` | 抢活成功 |
+| `not_unlocked` | 任务未解锁 |
+| `no_available_role` | 所选志愿都已无可抢名额 |
+| `captcha_failed` | 验证码二次校验失败 |
+| `cancelled` | 任务已取消 |
+| `forbidden` | 无权限 |
+| `invalid_request` | 请求不合法 |
+
+任务列表和任务详情中的职能名额需要带抢活结果摘要：
+
+```json
+{
+  "task_role_id": 1,
+  "role_key": "timing",
+  "role_label": "时轴",
+  "assignment": {
+    "assignment_id": 1,
+    "user_id": 10001,
+    "nickname": "示例用户",
+    "assigned_at": "2026-05-22T12:00:01Z"
+  }
+}
+```
+
+当前用户抢活结果：
+
+```json
+{
+  "items": [
+    {
+      "assignment_id": 1,
+      "task_id": 1,
+      "task_title": "任务标题",
+      "task_role_id": 1,
+      "role_key": "timing",
+      "role_label": "时轴",
+      "assigned_at": "2026-05-22T12:00:01Z"
+    }
+  ]
+}
+```
+
+抢活尝试记录支持过滤：
+
+- `task_id`。
+- `user_id`。
+- `result`。
+- `page`。
+- `page_size`。
+
+普通用户可见的抢活尝试记录：
+
+```json
+{
+  "items": [
+    {
+      "attempt_id": 1,
+      "task_id": 1,
+      "task_title": "任务标题",
+      "user": {
+        "user_id": 10001,
+        "nickname": "示例用户"
+      },
+      "arrival_sequence": 1,
+      "received_at": "2026-05-22T12:00:00Z",
+      "decided_at": "2026-05-22T12:00:01Z",
+      "result": "succeeded",
+      "assigned_task_role_id": 1,
+      "assigned_role_label": "时轴",
+      "role_choices": [
+        {
+          "task_role_id": 1,
+          "role_key": "timing",
+          "role_label": "时轴",
+          "preference_order": 1,
+          "result": "assigned"
+        }
+      ]
+    }
+  ]
+}
+```

@@ -266,3 +266,158 @@ Table: sync_jobs
 | metadata | JSON | Yes | 扩展信息 |
 | created_at | DATETIME | No | 创建时间 |
 | updated_at | DATETIME | No | 更新时间 |
+
+## 抢活任务表
+
+Table: claim_tasks
+
+| Field | Type | Nullable | Description |
+|---|---|---:|---|
+| id | BIGINT | No | 主键 |
+| tenant_id | BIGINT | No | 租户 ID |
+| title | VARCHAR(255) | No | 任务标题 |
+| description | TEXT | Yes | 任务说明 |
+| word_count | INT | Yes | 字数 |
+| deadline_at | DATETIME | Yes | DDL |
+| unlock_at | DATETIME | No | 解锁时间 |
+| status | VARCHAR(32) | No | 状态：draft / published / cancelled |
+| is_demo | BOOLEAN | No | 是否为系统生成的 Demo 任务 |
+| created_by | BIGINT | Yes | 创建用户 ID；系统生成 Demo 任务为空 |
+| metadata | JSON | Yes | 扩展信息 |
+| created_at | DATETIME | No | 创建时间 |
+| updated_at | DATETIME | No | 更新时间 |
+| deleted_at | DATETIME | Yes | 软删除时间 |
+
+约束：
+
+```sql
+FOREIGN KEY(tenant_id, created_by) REFERENCES user_tenants(tenant_id, user_id)
+```
+
+### 抢活任务建模约定
+
+一条 `claim_tasks` 表示一个抢活任务项目，不直接表示名额。任务下的具体抢活名额由 `claim_task_roles` 表示。普通任务和 Demo 任务都写入 `claim_tasks`；Demo 任务使用 `is_demo = true` 标识，但前端抢活记录列表不强制展示该字段。
+
+一期暂不提供剧情活动，只支持一种抢活任务。所有职能名额都需要通过阿里云验证码后才能进入抢活判定。
+
+## 抢活任务职能名额表
+
+Table: claim_task_roles
+
+| Field | Type | Nullable | Description |
+|---|---|---:|---|
+| id | BIGINT | No | 主键 |
+| tenant_id | BIGINT | No | 租户 ID |
+| task_id | BIGINT | No | 抢活任务 ID |
+| role_key | VARCHAR(64) | No | 职能键：translation_approval / proofreading / timing / timing_review / typesetting |
+| role_label | VARCHAR(64) | No | 职能展示名：翻译（合意）/ 校对 / 时轴 / 轴校 / 嵌字 |
+| sort_order | INT | No | 展示排序 |
+| created_at | DATETIME | No | 创建时间 |
+| updated_at | DATETIME | No | 更新时间 |
+
+约束：
+
+```sql
+UNIQUE(task_id, role_key)
+FOREIGN KEY(task_id) REFERENCES claim_tasks(id)
+```
+
+### 职能名额建模约定
+
+每个任务最多包含五个职能名额，每个职能一人。管理员创建任务时可以取消不需要的职能；被取消的职能不创建 `claim_task_roles` 记录。
+
+## 抢活结果表
+
+Table: claim_assignments
+
+| Field | Type | Nullable | Description |
+|---|---|---:|---|
+| id | BIGINT | No | 主键 |
+| tenant_id | BIGINT | No | 租户 ID |
+| task_id | BIGINT | No | 抢活任务 ID |
+| task_role_id | BIGINT | No | 职能名额 ID |
+| user_id | BIGINT | No | 抢到用户 ID |
+| attempt_id | BIGINT | No | 对应抢活尝试 ID |
+| assigned_at | DATETIME | No | 抢到时间 |
+| status | VARCHAR(32) | No | 状态：active / revoked |
+| created_at | DATETIME | No | 创建时间 |
+| updated_at | DATETIME | No | 更新时间 |
+
+约束：
+
+```sql
+UNIQUE(task_role_id) WHERE status = 'active'
+FOREIGN KEY(task_id) REFERENCES claim_tasks(id)
+FOREIGN KEY(task_role_id) REFERENCES claim_task_roles(id)
+FOREIGN KEY(attempt_id) REFERENCES claim_attempts(id)
+FOREIGN KEY(tenant_id, user_id) REFERENCES user_tenants(tenant_id, user_id)
+```
+
+### 抢活结果建模约定
+
+每个职能名额默认只允许一个有效抢活结果。一次抢活提交按志愿顺序最多产生一个抢活结果；同一用户后续是否继续抢同一任务下的其他职能，由剩余名额状态和抢活接口继续判定。普通任务和 Demo 任务都写入 `claim_assignments`。一期不提供撤销、改派和手工指定抢到用户能力。
+
+## 抢活尝试表
+
+Table: claim_attempts
+
+| Field | Type | Nullable | Description |
+|---|---|---:|---|
+| id | BIGINT | No | 主键 |
+| tenant_id | BIGINT | No | 租户 ID |
+| task_id | BIGINT | No | 抢活任务 ID |
+| user_id | BIGINT | No | 用户 ID |
+| received_at | DATETIME | No | API Service 收到请求的时间 |
+| arrival_sequence | BIGINT | No | 抢活队列中的请求到达序号 |
+| decided_at | DATETIME | Yes | 后端完成判定的时间 |
+| result | VARCHAR(64) | No | 结果：pending / succeeded / no_available_role / not_unlocked / captcha_failed / cancelled / forbidden / invalid_request |
+| assigned_task_role_id | BIGINT | Yes | 最终命中的职能名额 ID |
+| captcha_verify_code | VARCHAR(32) | Yes | 阿里云验证码结果码 |
+| captcha_certify_id | VARCHAR(128) | Yes | 阿里云验证码 CertifyID |
+| trace_id | VARCHAR(128) | Yes | 请求追踪 ID |
+| client_time_offset_ms | BIGINT | Yes | 客户端上报的时间偏移，仅用于排障 |
+| metadata | JSON | Yes | 客户端环境摘要 |
+| created_at | DATETIME | No | 创建时间 |
+
+约束：
+
+```sql
+FOREIGN KEY(task_id) REFERENCES claim_tasks(id)
+FOREIGN KEY(assigned_task_role_id) REFERENCES claim_task_roles(id)
+FOREIGN KEY(tenant_id, user_id) REFERENCES user_tenants(tenant_id, user_id)
+```
+
+### 抢活尝试建模约定
+
+`claim_attempts` 表示一次抢活提交，不直接表示单个职能名额。一次提交可以携带多个职能志愿，具体志愿项写入 `claim_attempt_choices`。抢活排序以 `received_at` 和 `arrival_sequence` 为准，不以阿里云验证码二次校验完成时间为准。
+
+同租户所有成员可以通过公开抢活记录接口查看所有任务的 attempts，包含普通任务和 Demo 任务。公开视图只返回复盘字段；验证码原始参数、完整 IP、Authorization Header 和原始敏感请求体不得从该表或关联日志透出给前端。
+
+## 抢活志愿项表
+
+Table: claim_attempt_choices
+
+| Field | Type | Nullable | Description |
+|---|---|---:|---|
+| id | BIGINT | No | 主键 |
+| tenant_id | BIGINT | No | 租户 ID |
+| attempt_id | BIGINT | No | 抢活尝试 ID |
+| task_id | BIGINT | No | 抢活任务 ID |
+| task_role_id | BIGINT | No | 职能名额 ID |
+| preference_order | INT | No | 志愿顺序，从 1 开始 |
+| result | VARCHAR(64) | No | 结果：pending / assigned / already_claimed / skipped_after_assignment / invalid_choice |
+| created_at | DATETIME | No | 创建时间 |
+
+约束：
+
+```sql
+UNIQUE(attempt_id, preference_order)
+UNIQUE(attempt_id, task_role_id)
+FOREIGN KEY(attempt_id) REFERENCES claim_attempts(id)
+FOREIGN KEY(task_id) REFERENCES claim_tasks(id)
+FOREIGN KEY(task_role_id) REFERENCES claim_task_roles(id)
+```
+
+### 抢活志愿项建模约定
+
+`claim_attempt_choices` 记录用户一次抢活提交中的职能志愿列表。Claim Service 消费队列时按 `preference_order` 从小到大尝试，命中一个职能名额后，后续志愿标记为 `skipped_after_assignment`。

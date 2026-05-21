@@ -7,6 +7,7 @@
 - 外部身份边界：前端只访问 API Service，使用外部用户 token 表示登录用户。
 - 合作伙伴开放 API 边界：外部合作伙伴只访问 OpenApiService，当前允许匿名读取公开翻译。
 - 内部调用边界：API Service、Auth Service、Asset Service、Search Service、Sync Worker 之间只使用内部 token。
+- 抢活边界：前端只访问 API Service，Claim Service 只接受 API Service 的内部调用。
 
 内部 token 使用非对称签名。被调用服务只持有验证公钥；需要主动发起内部调用的服务持有自身服务身份对应的签发私钥，或从受信 token service 换取短期 token。
 
@@ -15,6 +16,7 @@
 - API Service 是前端业务 API 入口。
 - OpenApiService 是合作伙伴开放 API 入口，部署在独立端口或独立 Ingress。
 - Auth Service、Asset Service、Search Service 和 Sync Worker 不直接暴露给公网、宿主机公开端口或外部 Ingress。
+- Claim Service 不直接暴露给公网、宿主机公开端口或外部 Ingress。
 - Docker Compose 内部网络是受控部署边界，但不是强安全边界。
 - 生产环境 secret 必须替换本地默认值，并由部署环境注入。
 
@@ -62,6 +64,7 @@ OpenApiService 校验监听端口、开放路径和限流规则。读取公开�
 | 外部 API | `/api/auth/session`、`/api/search` | 外部用户 token 或登录请求体 |
 | 开放 API | `/api/public/translations/{scenario_id}`、`/api/public/translations/batch` | 匿名访问 |
 | 用户代理内部接口 | `/internal/assets/stories`、`/internal/search` | 内部 token，携带用户和租户上下文 |
+| 抢活内部接口 | `/internal/claiming/tasks`、`/internal/claiming/claim` | 内部 token，携带用户和租户上下文 |
 | 系统内部接口 | `/internal/search/index/rebuild` | 内部 token |
 | 健康检查 | `/health` | 无应用层凭证 |
 
@@ -86,6 +89,13 @@ OpenApiService 校验监听端口、开放路径和限流规则。读取公开�
 | `search.query` | Search Service | 查询共享原文和当前租户译文 |
 | `search.index.rebuild` | Search Service | 重建索引 |
 | `search.translation.refresh` | Search Service | 刷新导入后的译文索引 |
+| `claim.tasks.read` | Claim Service | 读取抢活任务 |
+| `claim.tasks.write` | Claim Service | 管理员创建、更新、发布和取消抢活任务 |
+| `claim.assignments.read` | Claim Service | 读取当前用户抢活结果 |
+| `claim.attempts.read` | Claim Service | 当前租户成员读取同租户抢活尝试记录 |
+| `claim.attempts.audit.read` | Claim Service | 管理员读取包含排障字段的抢活审计日志 |
+| `claim.attempts.write` | Claim Service | 执行抢活判定并写入尝试记录 |
+| `claim.captcha.config.read` | Claim Service | 读取验证码客户端配置 |
 
 新增内部 endpoint 时先定义 scope，再实现鉴权检查。
 
@@ -115,6 +125,14 @@ API Service 必须剥离外部请求自带的 `X-Sekai-User-Id` 和 `X-Sekai-Ten
 Frontend
   -> API Service: external user token
   -> Internal Service: internal token with actor, aud, scope, subject_user_id, tenant_id
+```
+
+前端调用抢活 API：
+
+```text
+Frontend
+  -> API Service: external user token
+  -> Claim Service: internal token with actor, aud, scope, subject_user_id, tenant_id
 ```
 
 合作伙伴调用开放 API：
@@ -150,3 +168,4 @@ Asset Service / Sync Worker
 - 禁止业务服务持有其他服务身份的签发私钥。
 - 禁止在日志中输出 token、私钥、maintenance token 或完整 Authorization Header。
 - 禁止新增 `X-Sekai-Maintenance-Token` 鉴权接口。
+- 禁止在日志中输出阿里云验证码 `CaptchaVerifyParam`、AccessKey Secret 或验证码服务原始敏感请求体。
