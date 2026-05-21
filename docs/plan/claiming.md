@@ -13,11 +13,15 @@
 - 管理员创建任务时可以取消不需要的职能。
 - 用户一次抢活可以勾选多个职能，并设置志愿顺序。
 - 一次抢活提交最多命中一个职能名额；第一志愿不可用时按顺序尝试后续志愿。
+- 同一用户抢到一个职能后，允许继续抢同一任务下其他剩余职能。
 - 抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。
 - 后端把到达的抢活请求放入队列，由单线程消费者按到达序号逐个消费。
 - Demo 与普通任务共用同一套任务表、职能名额表、抢活结果表、抢活尝试表和志愿项表。
 - Demo 使用同一套阿里云拼图验证码、排队判定、结果写入和记录查询流程。
+- Demo 记录一期暂不清理，后续按表增长情况治理。
 - 所有当前租户成员可以查看同租户所有任务的抢活尝试记录，包含普通任务和 Demo 任务。
+- 普通抢活记录不返回完整 IP；管理员审计记录返回完整客户端 IP。
+- 阿里云验证码一期默认中国内地 `cn`，服务端 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`。
 - 一期不使用 WebSocket、SSE 或结果广播；页面依赖抢活接口返回、任务列表刷新和抢活记录查询。
 
 ## 一期范围
@@ -64,7 +68,7 @@ Demo 流程：
 - Demo 任务由系统生成或滚动维护，写入 `claim_tasks`。
 - Demo 与普通任务使用同一视觉、验证码、排队、判定和记录查询模型。
 - 页面可以把 Demo 区域标识为“模拟体验”，但抢活记录列表不需要按 Demo 严格隔离。
-- Demo 数据持续写入正式表，需要在上线前确认保留和清理策略。
+- Demo 数据持续写入正式表，一期暂不清理；上线后按真实增长情况再补治理。
 
 管理员流程：
 
@@ -132,7 +136,7 @@ Demo 流程：
 - 最终结果、命中职能。
 - 职能志愿列表和每个志愿项结果。
 
-不得向前端返回：
+公开抢活记录不得返回：
 
 - 阿里云验证码原始参数。
 - AccessKey 或任何 Secret。
@@ -142,8 +146,9 @@ Demo 流程：
 
 管理员审计视图可以额外返回：
 
+- 完整客户端 IP。
 - trace ID。
-- 阿里云验证码结果码。
+- 阿里云验证码 RequestId、Code、VerifyCode 和 CertifyID。
 - 必要的排障摘要。
 
 ## 数据模型
@@ -174,6 +179,7 @@ Demo 流程：
 - `claim_attempts` 表示一次抢活提交，普通任务和 Demo 任务都写入。
 - `claim_attempt_choices` 表示一次提交里的职能志愿项。
 - PostgreSQL 对 `task_role_id` 的唯一有效抢活结果作为最终兜底。
+- 不增加 `UNIQUE(task_id, user_id)` 约束；同一用户可在同一任务下抢到多个不同职能。
 
 实体和 DbContext 修改位置：
 
@@ -215,7 +221,7 @@ Demo 流程：
 - Demo 职能名额写入 `claim_task_roles`。
 - Demo 抢活写入 `claim_assignments`、`claim_attempts` 和 `claim_attempt_choices`。
 - Demo 记录进入公开抢活记录接口。
-- 上线前确认 Demo 数据保留时间和清理任务。
+- 一期不实现 Demo 清理任务；上线后按真实数据增长情况再补治理。
 
 ### 5. 阿里云验证码
 
@@ -224,7 +230,8 @@ Demo 流程：
 - 配置项包含 `Captcha:Region`、`Captcha:Prefix`、`Captcha:SceneId`、`Captcha:Endpoint`、RAM AccessKey 和超时。
 - 服务端请求传入 `CaptchaVerifyParam` 和服务端配置的 `SceneId`。
 - 验证场景在阿里云控制台配置为拼图验证。
-- 日志只记录结果码、RequestId、CertifyID 和 trace ID，不记录原始 `captcha_verify_param`。
+- 一期默认 `Captcha:Region = cn`，`Captcha:Endpoint = captcha.cn-shanghai.aliyuncs.com`，部署环境可覆盖。
+- 日志只记录 RequestId、Code、VerifyCode、CertifyID 和 trace ID，不记录原始 `captcha_verify_param`。
 
 ### 6. 抢活队列
 
@@ -246,7 +253,7 @@ Demo 流程：
 - 公开记录接口支持按任务、用户、结果、分页筛选。
 - 公开记录接口只返回复盘字段。
 - `GET /api/claiming/admin/attempts` 只对管理员开放。
-- 管理员审计接口在公开字段基础上返回 trace ID、验证码结果码和排障摘要。
+- 管理员审计接口在公开字段基础上返回完整客户端 IP、trace ID、验证码 RequestId、Code、VerifyCode、CertifyID 和排障摘要。
 - Demo attempts 与普通任务 attempts 一起查询，不做严格隔离。
 
 ## 前端实施
@@ -322,7 +329,7 @@ Demo 流程：
 
 - 任务表单字段保持简单：标题、字数、DDL、解锁时间、说明、职能勾选。
 - 管理员可以保存草稿、发布和取消任务。
-- 管理员审计日志在公开抢活记录基础上展示 trace ID、验证码结果码和排障摘要。
+- 管理员审计日志在公开抢活记录基础上展示完整客户端 IP、trace ID、验证码 RequestId、Code、VerifyCode、CertifyID 和排障摘要。
 
 ## 交付顺序
 
@@ -330,7 +337,7 @@ Demo 流程：
 
 - 收紧 `docs/design/claiming.md`、`docs/design/data-model.md`、`docs/design/interface.md` 和 `docs/design/security-model.md`。
 - 在 Apifox 项目 `8210187` 建立抢活接口合同。
-- 明确 Demo 数据保留策略、验证码 region 和阿里云场景配置。
+- 明确 Demo 一期暂不清理、验证码默认 `cn` / `captcha.cn-shanghai.aliyuncs.com`、阿里云拼图场景配置、管理员审计完整 IP 可见。
 
 ### Milestone 2：数据和服务骨架
 
@@ -372,7 +379,7 @@ Demo 流程：
 - 本地 Docker Compose 完整联调。
 - 阿里云验证码真实环境联调。
 - 并发抢活验收。
-- Demo 数据清理策略验收。
+- Demo 数据暂不清理策略验收。
 - 生产配置说明和部署冒烟。
 
 ## 验证计划
@@ -405,6 +412,7 @@ pnpm build
 - 未解锁职能名额不可抢。
 - 同一职能名额并发抢活只有一个成功。
 - 不同职能名额互不影响。
+- 同一用户可分多次抢同一任务下不同职能。
 - 一次提交可以包含多个职能志愿。
 - 多志愿提交按志愿顺序命中第一个可抢职能。
 - 命中一个职能后不继续占用后续志愿。
@@ -412,7 +420,7 @@ pnpm build
 - 请求到达早但验证码二次校验慢时，仍按到达顺序判定。
 - 所有成员可查询同租户所有任务 attempts。
 - 普通 attempts 接口不返回敏感字段。
-- 管理员审计接口返回排障字段。
+- 管理员审计接口返回完整客户端 IP 和排障字段。
 
 联调验收：
 
@@ -428,7 +436,7 @@ pnpm build
 
 ## 风险和待确认
 
-- Demo 写入正式表后会持续增长，需要确认保留时长和清理策略。
+- Demo 写入正式表后会持续增长，一期暂不清理；上线后如果增长明显，需要补归档或清理策略。
 - 单线程消费者会限制峰值吞吐，一期可接受；后续如有需要可按租户或任务分片队列。
 - 多副本部署 Claim Service 时，需要租约或 leader election 保证同一队列只有一个活跃消费者。
 - Redis 队列与 PostgreSQL 结果需要补偿策略，最终以 PostgreSQL 抢活结果为准。
@@ -436,5 +444,3 @@ pnpm build
 - 客户端毫秒倒计时无法替代服务端判定，需要避免在文案中承诺客户端时间绝对准确。
 - 阿里云验证码脚本必须从官方地址动态加载，不能本地托管。
 - 字数和 DDL 一期先作为展示字段；是否参与筛选、排序、提醒后续再定。
-- 同一用户抢到一个职能后，是否允许再次抢同一任务其他职能仍待确认。
-- 管理员审计视图是否展示 IP，或只展示 trace ID 与 IP 哈希仍待确认。

@@ -16,8 +16,9 @@
 - 组员在任务大厅查看正式任务和 Demo 任务。
 - 到达解锁时间后，组员勾选一个或多个职能、设置志愿顺序，并完成阿里云拼图验证码后抢活。
 - Demo 任务由系统生成并写入同一套抢活表，每分钟循环进入可抢活状态；除任务来源是 Demo 外，用户体验、验证码、排队、抢活结果和记录查询流程与普通任务一致。
+- Demo 数据一期暂不清理，后续按实际增长情况再补归档或清理治理。
 - 所有组员可查看同租户所有任务的抢活尝试记录。
-- 管理员可查看任务抢活结果和包含排障字段的抢活审计日志。
+- 管理员可查看任务抢活结果和包含排障字段、完整客户端 IP 的抢活审计日志。
 
 暂不处理：
 
@@ -35,6 +36,7 @@
 - 一个任务最多创建五条 `claim_task_roles`，每个职能最多一条。
 - 每个职能名额最多产生一个有效抢活结果。
 - 抢活任务归属当前租户，用户只能查看和抢活当前租户任务。
+- 同一用户允许在同一任务中抢到多个不同职能，但一次提交最多命中一个职能。
 - `claim_assignments` 记录职能名额的最终抢活结果，包含普通任务和 Demo 任务。
 - `claim_attempts` 记录每次抢活提交，用于审计和异常复盘，包含普通任务和 Demo 任务。
 - `claim_attempt_choices` 记录一次提交中的职能志愿顺序和逐项判定结果。
@@ -53,7 +55,7 @@
 
 任务创建时默认展示五个职能，管理员取消不需要的职能后，只为保留的职能创建 `claim_task_roles`。
 
-普通用户抢活时可以勾选多个职能，并为这些职能设置志愿顺序。一次抢活提交最多产生一个抢活结果：Claim Service 按志愿顺序选择第一个仍可抢的职能名额。用户后续是否继续抢同一任务的其他职能，由页面上剩余名额状态和抢活接口继续判定。
+普通用户抢活时可以勾选多个职能，并为这些职能设置志愿顺序。一次抢活提交最多产生一个抢活结果：Claim Service 按志愿顺序选择第一个仍可抢的职能名额。同一用户已抢到某个职能后，仍可再次提交抢同一任务下的其他剩余职能；系统不增加“同一任务每个用户只能抢一个职能”的业务约束。
 
 ## 解锁规则
 
@@ -70,6 +72,7 @@ Demo 任务：
 - 每个周期内用户可以体验一次完整流程。
 - Demo 成功写入同一套抢活结果表和抢活记录表。
 - Demo 记录可以在任务标题、任务来源或 `is_demo` 字段中标识；抢活记录列表不强制展示 `is_demo`。
+- Demo 记录一期暂不清理，也不做独立隔离；表增长和清理策略作为后续运行治理项处理。
 
 ## 抢活判定
 
@@ -98,12 +101,13 @@ Demo 任务：
 - 页面加载时配置 `AliyunCaptchaConfig.region` 和 `AliyunCaptchaConfig.prefix`。
 - 动态加载 `https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js`。
 - 使用 `initAliyunCaptcha` 初始化验证码。
+- 一期默认 `region = "cn"`，仍允许通过环境配置覆盖为 `sgp`。
 - 验证场景在阿里云控制台配置为拼图验证。
 - 验证成功回调返回的 `captcha_verify_param` 必须原样传给服务端，不在前端或服务端改写。
 
 服务端使用验证码 2.0 `VerifyIntelligentCaptcha`：
 
-- 中国内地 region 使用 `captcha.cn-shanghai.aliyuncs.com` 或双栈 endpoint。
+- 中国内地 region 使用 `captcha.cn-shanghai.aliyuncs.com` 或双栈 endpoint，一期默认 endpoint 为 `captcha.cn-shanghai.aliyuncs.com`。
 - 新加坡 region 使用 `captcha.ap-southeast-1.aliyuncs.com` 或双栈 endpoint。
 - 服务端请求传入 `CaptchaVerifyParam`。
 - 多场景时同时传入服务端配置的 `SceneId`，避免前端场景被篡改。
@@ -114,10 +118,10 @@ Demo 任务：
 | 配置 | 说明 |
 |---|---|
 | `Captcha:Provider` | 固定为 `aliyun`。 |
-| `Captcha:Region` | `cn` 或 `sgp`。 |
+| `Captcha:Region` | `cn` 或 `sgp`，一期默认 `cn`。 |
 | `Captcha:Prefix` | 客户端身份标。 |
 | `Captcha:SceneId` | 拼图验证场景 ID。 |
-| `Captcha:Endpoint` | 服务端验签 endpoint。 |
+| `Captcha:Endpoint` | 服务端验签 endpoint，一期默认 `captcha.cn-shanghai.aliyuncs.com`。 |
 | `Captcha:AccessKeyId` | RAM 用户 AccessKey ID。 |
 | `Captcha:AccessKeySecret` | RAM 用户 AccessKey Secret。 |
 | `Captcha:RequestTimeout` | 服务端验签超时。 |
@@ -141,16 +145,17 @@ Demo 任务：
 - 任务、租户、用户、职能志愿列表。
 - 请求到达时间、到达序号、判定时间。
 - 结果：成功、未抢到、未解锁、验证码失败、任务取消、权限失败等。
-- 阿里云验证码结果码、请求 trace ID。
+- 阿里云验证码 RequestId、Code、VerifyCode、CertifyID 和请求 trace ID。
+- 管理员审计需要的完整客户端 IP。
 - 必要的客户端环境摘要。
 
 管理员后台日志以服务端记录为准。日志中不得记录验证码原始 token、AccessKey、完整 Authorization Header 或其他敏感凭据。
 
 ### 抢活记录查询权限
 
-同租户所有用户都可以查看所有任务的抢活尝试记录，包含普通任务和 Demo 任务，用于公开复盘到达顺序、志愿顺序和判定结果。普通用户可见字段包含任务、用户昵称、职能志愿、请求到达时间、到达序号、判定时间、最终结果和命中职能。
+同租户所有用户都可以查看所有任务的抢活尝试记录，包含普通任务和 Demo 任务，用于公开复盘到达顺序、志愿顺序和判定结果。普通用户可见字段包含任务、用户昵称、职能志愿、请求到达时间、到达序号、判定时间、最终结果和命中职能，不返回完整客户端 IP。
 
-管理员审计视图可以额外展示 trace ID、阿里云验证码结果码和必要的排障摘要。验证码原始参数、AccessKey、完整 IP、Authorization Header 和原始敏感请求体不得通过任何前端接口返回。
+管理员审计视图可以额外展示完整客户端 IP、trace ID、阿里云验证码 RequestId、Code、VerifyCode、CertifyID 和必要的排障摘要。验证码原始参数、AccessKey、Authorization Header 和原始敏感请求体不得通过任何前端接口返回。
 
 ## 待确认
 
@@ -158,4 +163,3 @@ Demo 任务：
 - 任务字段一期保持简单，暂不结构化区分歌曲、直播、曲名、难度、歌词来源等信息。
 - 字数是纯展示字段，还是要参与筛选、排序或统计。
 - DDL 是否只是展示，还是要支持逾期提醒。
-- 管理员审计视图是否需要展示 IP，或只保留哈希和 trace ID。

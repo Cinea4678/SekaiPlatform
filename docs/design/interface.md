@@ -213,35 +213,104 @@ GET /api/search?keyword=...&page=1&page_size=20
 
 ## 抢活
 
-`GET /api/claiming/server-time` 返回服务端当前时间，用于客户端倒计时校准。
+### 规则
+
+- 业务接口使用当前登录态中的当前租户，客户端不能传入租户 ID。
+- 普通用户只能读取 `published` 任务；管理员可以创建、编辑、发布和取消当前租户任务。
+- 管理员角色包括 `admin` 和 `super_admin`。
+- 每个任务最多包含翻译（合意）、校对、时轴、轴校、嵌字五个职能名额。
+- 用户可以在同一任务中勾选多个职能，并设置志愿顺序。
+- 一次抢活提交按志愿顺序最多命中一个职能名额。
+- 同一用户已抢到一个职能后，允许再次抢同一任务下其他剩余职能。
+- 职能名额抢活成功后写入 `ClaimAssignment`，普通任务和 Demo 任务使用同一张结果表。
+- 抢活结果只约束每个 `task_role_id` 一个有效结果，不约束同一 `task_id + user_id`。
+- 任务列表和抢活结果需要展示抢到用户的昵称。
+- Demo 任务写入同一套抢活表，验证码、排队、判定、结果和记录查询体验与普通任务一致。
+- Demo 记录一期暂不清理，也不做独立隔离。
+- 抢活请求必须传入 `captcha_verify_param`，并原样从阿里云验证码客户端回调传给服务端。
+- 抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。
+- 后端把到达的抢活请求放入队列，由单线程消费者按到达序号逐个消费。
+
+### 验证码配置
+
+`GET /api/claiming/captcha/config` 返回前端初始化阿里云验证码所需配置。
+
+```json
+{
+  "provider": "aliyun",
+  "region": "cn",
+  "prefix": "captcha-prefix",
+  "scene_id": "captcha-scene-id",
+  "script_url": "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js",
+  "mode": "popup"
+}
+```
+
+一期默认 `region = "cn"`，服务端验签 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`，部署环境可以覆盖。验证码场景在阿里云控制台配置为拼图验证；服务端调用 `VerifyIntelligentCaptcha` 时传入 `CaptchaVerifyParam`，并传入服务端配置的 `SceneId`。
+
+### 服务端时间
+
+`GET /api/claiming/server-time` 返回：
+
+```json
+{
+  "server_time": "2026-05-22T12:00:00Z"
+}
+```
+
+### 任务列表和详情
 
 `GET /api/claiming/tasks` 支持过滤：
 
 - `include_demo`：是否返回系统生成的 Demo 任务。
-- `role_key`。
-- `status`。
+- `role_key`：职能键。
+- `status`：任务状态。
+- `page` 和 `page_size`：分页参数。
 
-规则：
+`GET /api/claiming/tasks/{claimTaskId}` 返回单个任务详情。列表和详情中的任务对象保持同一结构：
 
-- 业务接口使用当前租户。
-- 普通用户只能读取 `published` 任务。
-- 管理员可以创建、编辑、发布和取消当前租户任务。
-- 每个任务最多包含翻译（合意）、校对、时轴、轴校、嵌字五个职能名额。
-- 管理员创建任务时可以取消不需要的职能。
-- 用户可以在同一任务中勾选多个职能，并设置志愿顺序。
-- 一次抢活提交按志愿顺序最多命中一个职能名额。
-- 职能名额抢活成功后写入 `ClaimAssignment`，普通任务和 Demo 任务使用同一张结果表。
-- 任务列表和抢活结果需要展示抢到用户的昵称。
-- `GET /api/claiming/my-assignments` 返回当前用户已抢到的任务和职能，包含普通任务和 Demo 任务。
-- `GET /api/claiming/attempts` 允许所有当前租户成员查看所有任务的抢活尝试记录，包含普通任务和 Demo 任务。
-- 普通抢活尝试记录接口只返回公开复盘字段，不返回验证码原始参数、AccessKey、完整 IP、Authorization Header 或原始敏感请求体。
-- Demo 任务由系统生成并写入同一套抢活表，验证码、排队、抢活判定、抢活结果和记录查询体验与普通任务一致。
-- 抢活请求必须传入 `captcha_verify_param`。
-- `captcha_verify_param` 必须原样从阿里云验证码客户端回调传给服务端。
-- 抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。
-- 后端把到达的抢活请求放入队列，由单线程消费者按到达序号逐个消费。
+```json
+{
+  "task_id": 1,
+  "title": "任务标题",
+  "description": "任务说明",
+  "word_count": 1200,
+  "deadline_at": "2026-05-23T12:00:00Z",
+  "unlock_at": "2026-05-22T12:00:00Z",
+  "status": "published",
+  "is_demo": false,
+  "roles": [
+    {
+      "task_role_id": 1,
+      "role_key": "timing",
+      "role_label": "时轴",
+      "sort_order": 3,
+      "status": "assigned",
+      "assignment": {
+        "assignment_id": 1,
+        "user_id": 10001,
+        "nickname": "示例用户",
+        "assigned_at": "2026-05-22T12:00:01Z"
+      }
+    }
+  ]
+}
+```
 
-抢活请求：
+列表响应：
+
+```json
+{
+  "items": [],
+  "total": 0,
+  "page": 1,
+  "page_size": 20
+}
+```
+
+### 抢活提交
+
+`POST /api/claiming/tasks/{claimTaskId}/claim` 请求：
 
 ```json
 {
@@ -259,7 +328,7 @@ GET /api/search?keyword=...&page=1&page_size=20
 }
 ```
 
-抢活响应：
+响应：
 
 ```json
 {
@@ -272,7 +341,7 @@ GET /api/search?keyword=...&page=1&page_size=20
 }
 ```
 
-抢活结果：
+`result` 取值：
 
 | 值 | 说明 |
 |---|---|
@@ -284,23 +353,11 @@ GET /api/search?keyword=...&page=1&page_size=20
 | `forbidden` | 无权限 |
 | `invalid_request` | 请求不合法 |
 
-任务列表和任务详情中的职能名额需要带抢活结果摘要：
+接口在抢活请求成功入队并完成消费后返回 `200`。如果服务端等待队列消费超时，可返回 `202` 和 `result = "pending"`，前端后续通过任务列表和抢活记录查询兜底。
 
-```json
-{
-  "task_role_id": 1,
-  "role_key": "timing",
-  "role_label": "时轴",
-  "assignment": {
-    "assignment_id": 1,
-    "user_id": 10001,
-    "nickname": "示例用户",
-    "assigned_at": "2026-05-22T12:00:01Z"
-  }
-}
-```
+### 我的抢活结果
 
-当前用户抢活结果：
+`GET /api/claiming/my-assignments` 返回当前用户已抢到的任务和职能，包含普通任务和 Demo 任务。
 
 ```json
 {
@@ -318,7 +375,9 @@ GET /api/search?keyword=...&page=1&page_size=20
 }
 ```
 
-抢活尝试记录支持过滤：
+### 抢活尝试记录
+
+`GET /api/claiming/attempts` 允许所有当前租户成员查看所有任务的抢活尝试记录，包含普通任务和 Demo 任务。支持过滤：
 
 - `task_id`。
 - `user_id`。
@@ -326,7 +385,7 @@ GET /api/search?keyword=...&page=1&page_size=20
 - `page`。
 - `page_size`。
 
-普通用户可见的抢活尝试记录：
+普通用户可见字段只包含公开复盘字段，不返回验证码原始参数、AccessKey、完整 IP、Authorization Header 或原始敏感请求体。
 
 ```json
 {
@@ -358,3 +417,44 @@ GET /api/search?keyword=...&page=1&page_size=20
   ]
 }
 ```
+
+`GET /api/claiming/admin/attempts` 只允许当前租户 `admin` 和 `super_admin` 调用，在公开字段基础上额外返回：
+
+```json
+{
+  "client_ip": "203.0.113.10",
+  "trace_id": "trace-001",
+  "captcha_request_id": "aliyun-request-id",
+  "captcha_code": "Success",
+  "captcha_verify_code": "T001",
+  "captcha_certify_id": "captcha-certify-id",
+  "diagnostic_summary": "验证码通过，命中第一志愿。"
+}
+```
+
+### 管理端任务
+
+`POST /api/claiming/admin/tasks` 创建任务：
+
+```json
+{
+  "title": "任务标题",
+  "description": "任务说明",
+  "word_count": 1200,
+  "deadline_at": "2026-05-23T12:00:00Z",
+  "unlock_at": "2026-05-22T12:00:00Z",
+  "role_keys": [
+    "translation_approval",
+    "proofreading",
+    "timing"
+  ]
+}
+```
+
+`PATCH /api/claiming/admin/tasks/{claimTaskId}` 更新草稿或未取消任务的可编辑字段，`role_keys` 表示更新后的职能集合。已被抢到的职能不得被删除。
+
+`POST /api/claiming/admin/tasks/{claimTaskId}/publish` 发布任务。发布后普通成员可见。
+
+`POST /api/claiming/admin/tasks/{claimTaskId}/cancel` 取消任务。取消后不可继续抢活。
+
+管理端创建、更新、发布和取消成功后返回任务对象。

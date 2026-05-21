@@ -296,7 +296,7 @@ FOREIGN KEY(tenant_id, created_by) REFERENCES user_tenants(tenant_id, user_id)
 
 ### 抢活任务建模约定
 
-一条 `claim_tasks` 表示一个抢活任务项目，不直接表示名额。任务下的具体抢活名额由 `claim_task_roles` 表示。普通任务和 Demo 任务都写入 `claim_tasks`；Demo 任务使用 `is_demo = true` 标识，但前端抢活记录列表不强制展示该字段。
+一条 `claim_tasks` 表示一个抢活任务项目，不直接表示名额。任务下的具体抢活名额由 `claim_task_roles` 表示。普通任务和 Demo 任务都写入 `claim_tasks`；Demo 任务使用 `is_demo = true` 标识，但前端抢活记录列表不强制展示该字段。Demo 记录一期暂不清理，后续如表增长明显，再补运行期归档或清理策略。
 
 一期暂不提供剧情活动，只支持一种抢活任务。所有职能名额都需要通过阿里云验证码后才能进入抢活判定。
 
@@ -355,7 +355,7 @@ FOREIGN KEY(tenant_id, user_id) REFERENCES user_tenants(tenant_id, user_id)
 
 ### 抢活结果建模约定
 
-每个职能名额默认只允许一个有效抢活结果。一次抢活提交按志愿顺序最多产生一个抢活结果；同一用户后续是否继续抢同一任务下的其他职能，由剩余名额状态和抢活接口继续判定。普通任务和 Demo 任务都写入 `claim_assignments`。一期不提供撤销、改派和手工指定抢到用户能力。
+每个职能名额默认只允许一个有效抢活结果。一次抢活提交按志愿顺序最多产生一个抢活结果；同一用户已抢到某个职能后，允许继续抢同一任务下的其他剩余职能。普通任务和 Demo 任务都写入 `claim_assignments`。一期不提供撤销、改派和手工指定抢到用户能力。
 
 ## 抢活尝试表
 
@@ -372,8 +372,11 @@ Table: claim_attempts
 | decided_at | DATETIME | Yes | 后端完成判定的时间 |
 | result | VARCHAR(64) | No | 结果：pending / succeeded / no_available_role / not_unlocked / captcha_failed / cancelled / forbidden / invalid_request |
 | assigned_task_role_id | BIGINT | Yes | 最终命中的职能名额 ID |
-| captcha_verify_code | VARCHAR(32) | Yes | 阿里云验证码结果码 |
+| captcha_request_id | VARCHAR(128) | Yes | 阿里云验证码服务端请求 ID |
+| captcha_code | VARCHAR(64) | Yes | 阿里云验证码接口返回 Code |
+| captcha_verify_code | VARCHAR(32) | Yes | 阿里云验证码 VerifyCode |
 | captcha_certify_id | VARCHAR(128) | Yes | 阿里云验证码 CertifyID |
+| client_ip | INET | Yes | 客户端 IP，仅管理员审计视图可见 |
 | trace_id | VARCHAR(128) | Yes | 请求追踪 ID |
 | client_time_offset_ms | BIGINT | Yes | 客户端上报的时间偏移，仅用于排障 |
 | metadata | JSON | Yes | 客户端环境摘要 |
@@ -391,7 +394,9 @@ FOREIGN KEY(tenant_id, user_id) REFERENCES user_tenants(tenant_id, user_id)
 
 `claim_attempts` 表示一次抢活提交，不直接表示单个职能名额。一次提交可以携带多个职能志愿，具体志愿项写入 `claim_attempt_choices`。抢活排序以 `received_at` 和 `arrival_sequence` 为准，不以阿里云验证码二次校验完成时间为准。
 
-同租户所有成员可以通过公开抢活记录接口查看所有任务的 attempts，包含普通任务和 Demo 任务。公开视图只返回复盘字段；验证码原始参数、完整 IP、Authorization Header 和原始敏感请求体不得从该表或关联日志透出给前端。
+同租户所有成员可以通过公开抢活记录接口查看所有任务的 attempts，包含普通任务和 Demo 任务。公开视图只返回复盘字段；验证码原始参数、完整 IP、Authorization Header 和原始敏感请求体不得从公开接口透出。管理员审计视图可以返回 `client_ip`、`trace_id`、验证码 RequestId、Code、VerifyCode、CertifyID 和排障摘要。
+
+抢活结果只约束 `UNIQUE(task_role_id) WHERE status = 'active'`，不增加 `UNIQUE(task_id, user_id)`。同一用户可以通过多次抢活在同一任务下获得多个不同职能，但每次提交最多命中一个职能。
 
 ## 抢活志愿项表
 

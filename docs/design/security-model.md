@@ -99,6 +99,11 @@ OpenApiService 校验监听端口、开放路径和限流规则。读取公开�
 
 新增内部 endpoint 时先定义 scope，再实现鉴权检查。
 
+抢活审计字段分层：
+
+- `claim.attempts.read` 只返回公开复盘字段，不包含完整客户端 IP、验证码原始参数或敏感请求体。
+- `claim.attempts.audit.read` 可返回完整客户端 IP、trace ID、验证码 RequestId、Code、VerifyCode、CertifyID 和排障摘要，只允许当前租户 `admin` 或 `super_admin` 使用。
+
 ## 上下文 Header
 
 `X-Sekai-Trace-Id`、`traceparent` 和相关追踪字段只用于日志、链路追踪和排障。
@@ -169,3 +174,4 @@ Asset Service / Sync Worker
 - 禁止在日志中输出 token、私钥、maintenance token 或完整 Authorization Header。
 - 禁止新增 `X-Sekai-Maintenance-Token` 鉴权接口。
 - 禁止在日志中输出阿里云验证码 `CaptchaVerifyParam`、AccessKey Secret 或验证码服务原始敏感请求体。
+- 禁止在公开抢活记录接口返回完整客户端 IP；完整 IP 只允许出现在管理员抢活审计接口。
