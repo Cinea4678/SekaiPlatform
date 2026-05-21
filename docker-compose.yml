@@ -15,6 +15,14 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   elasticsearch:
     build:
       context: deploy/elasticsearch
@@ -46,6 +54,7 @@ services:
       InternalServices__AuthService: "http://auth-service:8080"
       InternalServices__AssetService: "http://asset-service:8080"
       InternalServices__SearchService: "http://search-service:8080"
+      InternalServices__ClaimService: "http://claim-service:8080"
       Jwt__Issuer: ${JWT_ISSUER:-sekai-platform}
       Jwt__Audience: ${JWT_AUDIENCE:-sekai-platform}
       Jwt__SigningKey: ${JWT_SIGNING_KEY:-replace-with-local-development-signing-key}
@@ -63,6 +72,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      claim-service:
+        condition: service_started
 
   auth-service:
     platform: linux/amd64
@@ -127,6 +138,29 @@ services:
     depends_on:
       asset-service:
         condition: service_started
+
+  claim-service:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: apps/claim-service/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-sekai_platform};Username=${POSTGRES_USER:-sekai_platform};Password=${POSTGRES_PASSWORD:-sekai_platform}"
+      ConnectionStrings__Redis: "redis:6379"
+      Captcha__Provider: aliyun
+      Captcha__Region: ${CLAIM_CAPTCHA_REGION:-cn}
+      Captcha__Prefix: ${CLAIM_CAPTCHA_PREFIX:-replace-with-aliyun-captcha-prefix}
+      Captcha__SceneId: ${CLAIM_CAPTCHA_SCENE_ID:-replace-with-aliyun-captcha-scene-id}
+      Captcha__Endpoint: ${CLAIM_CAPTCHA_ENDPOINT:-captcha.cn-shanghai.aliyuncs.com}
+      InternalAuth__Issuer: ${INTERNAL_AUTH_ISSUER:-sekai-platform-internal}
+      InternalAuth__Actor: claim-service
+      InternalAuth__PublicKeys__api-service: ${API_SERVICE_INTERNAL_PUBLIC_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   search-service:
     platform: linux/amd64

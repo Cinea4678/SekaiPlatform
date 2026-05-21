@@ -95,6 +95,11 @@ OPENAPI_SERVICE_PORT=8084
 ELASTICSEARCH_INDEX_NAME=sekai-language-assets-v1
 ELASTICSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
 ELASTICSEARCH_CLI_JAVA_OPTS=
+
+CLAIM_CAPTCHA_REGION=cn
+CLAIM_CAPTCHA_PREFIX=<aliyun-captcha-prefix>
+CLAIM_CAPTCHA_SCENE_ID=<aliyun-captcha-scene-id>
+CLAIM_CAPTCHA_ENDPOINT=captcha.cn-shanghai.aliyuncs.com
 ```
 
 生成内部 token 密钥时，在本地或服务器执行：
@@ -176,6 +181,7 @@ build-test -> build-images
 ghcr.io/<owner>/<repo>/api-service:<commit-sha>
 ghcr.io/<owner>/<repo>/auth-service:<commit-sha>
 ghcr.io/<owner>/<repo>/asset-service:<commit-sha>
+ghcr.io/<owner>/<repo>/claim-service:<commit-sha>
 ghcr.io/<owner>/<repo>/openapi-service:<commit-sha>
 ghcr.io/<owner>/<repo>/search-service:<commit-sha>
 ghcr.io/<owner>/<repo>/sync-worker:<commit-sha>

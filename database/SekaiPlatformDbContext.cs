@@ -58,6 +58,31 @@ public sealed class SekaiPlatformDbContext(DbContextOptions<SekaiPlatformDbConte
     /// </summary>
     public DbSet<SyncJob> SyncJobs => Set<SyncJob>();
 
+    /// <summary>
+    /// Gets the claiming task set.
+    /// </summary>
+    public DbSet<ClaimTask> ClaimTasks => Set<ClaimTask>();
+
+    /// <summary>
+    /// Gets the claiming task role slot set.
+    /// </summary>
+    public DbSet<ClaimTaskRole> ClaimTaskRoles => Set<ClaimTaskRole>();
+
+    /// <summary>
+    /// Gets the claiming assignment set.
+    /// </summary>
+    public DbSet<ClaimAssignment> ClaimAssignments => Set<ClaimAssignment>();
+
+    /// <summary>
+    /// Gets the claiming attempt set.
+    /// </summary>
+    public DbSet<ClaimAttempt> ClaimAttempts => Set<ClaimAttempt>();
+
+    /// <summary>
+    /// Gets the claiming attempt choice set.
+    /// </summary>
+    public DbSet<ClaimAttemptChoice> ClaimAttemptChoices => Set<ClaimAttemptChoice>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -71,6 +96,11 @@ public sealed class SekaiPlatformDbContext(DbContextOptions<SekaiPlatformDbConte
         ConfigureTranslationVersions(modelBuilder);
         ConfigureTranslationLines(modelBuilder);
         ConfigureSyncJobs(modelBuilder);
+        ConfigureClaimTasks(modelBuilder);
+        ConfigureClaimTaskRoles(modelBuilder);
+        ConfigureClaimAttempts(modelBuilder);
+        ConfigureClaimAssignments(modelBuilder);
+        ConfigureClaimAttemptChoices(modelBuilder);
     }
 
     /// <summary>
@@ -363,6 +393,251 @@ public sealed class SekaiPlatformDbContext(DbContextOptions<SekaiPlatformDbConte
             entity.Property(syncJob => syncJob.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").IsRequired();
             entity.Property(syncJob => syncJob.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone").IsRequired();
             entity.HasIndex(syncJob => new { syncJob.Status, syncJob.CreatedAt });
+        });
+    }
+
+    /// <summary>
+    /// Configures claiming tasks and their tenant-scoped creator membership relationship.
+    /// </summary>
+    private static void ConfigureClaimTasks(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ClaimTask>(entity =>
+        {
+            entity.ToTable("claim_tasks", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_claim_tasks_status",
+                    "status IN ('draft', 'published', 'cancelled')");
+            });
+            entity.HasKey(task => task.Id);
+            entity.HasAlternateKey(task => new { task.Id, task.TenantId });
+            entity.Property(task => task.Id).HasColumnName("id");
+            entity.Property(task => task.TenantId).HasColumnName("tenant_id");
+            entity.Property(task => task.Title).HasColumnName("title").HasMaxLength(255).IsRequired();
+            entity.Property(task => task.Description).HasColumnName("description");
+            entity.Property(task => task.WordCount).HasColumnName("word_count");
+            entity.Property(task => task.DeadlineAt).HasColumnName("deadline_at").HasColumnType("timestamp with time zone");
+            entity.Property(task => task.UnlockAt).HasColumnName("unlock_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(task => task.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
+            entity.Property(task => task.IsDemo).HasColumnName("is_demo").HasColumnType("boolean").HasDefaultValue(false).IsRequired();
+            entity.Property(task => task.CreatedBy).HasColumnName("created_by");
+            entity.Property(task => task.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
+            entity.Property(task => task.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(task => task.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(task => task.DeletedAt).HasColumnName("deleted_at").HasColumnType("timestamp with time zone");
+            entity.HasIndex(task => new { task.TenantId, task.Status, task.UnlockAt });
+            entity.HasOne(task => task.Tenant)
+                .WithMany(tenant => tenant.ClaimTasks)
+                .HasForeignKey(task => task.TenantId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(task => task.Creator)
+                .WithMany(user => user.CreatedClaimTasks)
+                .HasForeignKey(task => task.CreatedBy)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(task => task.CreatorMembership)
+                .WithMany()
+                .HasForeignKey(task => new { task.TenantId, task.CreatedBy })
+                .HasPrincipalKey(userTenant => new { userTenant.TenantId, userTenant.UserId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    /// <summary>
+    /// Configures role slots under claiming tasks and their stable role key constraints.
+    /// </summary>
+    private static void ConfigureClaimTaskRoles(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ClaimTaskRole>(entity =>
+        {
+            entity.ToTable("claim_task_roles", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_claim_task_roles_role_key",
+                    "role_key IN ('translation_approval', 'proofreading', 'timing', 'timing_review', 'typesetting')");
+            });
+            entity.HasKey(role => role.Id);
+            entity.HasAlternateKey(role => new { role.Id, role.TaskId, role.TenantId });
+            entity.Property(role => role.Id).HasColumnName("id");
+            entity.Property(role => role.TenantId).HasColumnName("tenant_id");
+            entity.Property(role => role.TaskId).HasColumnName("task_id");
+            entity.Property(role => role.RoleKey).HasColumnName("role_key").HasMaxLength(64).IsRequired();
+            entity.Property(role => role.RoleLabel).HasColumnName("role_label").HasMaxLength(64).IsRequired();
+            entity.Property(role => role.SortOrder).HasColumnName("sort_order").IsRequired();
+            entity.Property(role => role.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(role => role.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.HasIndex(role => new { role.TaskId, role.RoleKey }).IsUnique();
+            entity.HasOne(role => role.Task)
+                .WithMany(task => task.Roles)
+                .HasForeignKey(role => new { role.TaskId, role.TenantId })
+                .HasPrincipalKey(task => new { task.Id, task.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    /// <summary>
+    /// Configures claim attempts, audit fields, and delegated user membership integrity.
+    /// </summary>
+    private static void ConfigureClaimAttempts(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ClaimAttempt>(entity =>
+        {
+            entity.ToTable("claim_attempts", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_claim_attempts_result",
+                    "result IN ('pending', 'succeeded', 'no_available_role', 'not_unlocked', 'captcha_failed', 'cancelled', 'forbidden', 'invalid_request')");
+            });
+            entity.HasKey(attempt => attempt.Id);
+            entity.HasAlternateKey(attempt => new { attempt.Id, attempt.TaskId, attempt.TenantId });
+            entity.HasAlternateKey(attempt => new { attempt.Id, attempt.TaskId, attempt.TenantId, attempt.UserId });
+            entity.Property(attempt => attempt.Id).HasColumnName("id");
+            entity.Property(attempt => attempt.TenantId).HasColumnName("tenant_id");
+            entity.Property(attempt => attempt.TaskId).HasColumnName("task_id");
+            entity.Property(attempt => attempt.UserId).HasColumnName("user_id");
+            entity.Property(attempt => attempt.ReceivedAt).HasColumnName("received_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(attempt => attempt.ArrivalSequence).HasColumnName("arrival_sequence").IsRequired();
+            entity.Property(attempt => attempt.DecidedAt).HasColumnName("decided_at").HasColumnType("timestamp with time zone");
+            entity.Property(attempt => attempt.Result).HasColumnName("result").HasMaxLength(64).IsRequired();
+            entity.Property(attempt => attempt.AssignedTaskRoleId).HasColumnName("assigned_task_role_id");
+            entity.Property(attempt => attempt.CaptchaRequestId).HasColumnName("captcha_request_id").HasMaxLength(128);
+            entity.Property(attempt => attempt.CaptchaCode).HasColumnName("captcha_code").HasMaxLength(64);
+            entity.Property(attempt => attempt.CaptchaVerifyCode).HasColumnName("captcha_verify_code").HasMaxLength(32);
+            entity.Property(attempt => attempt.CaptchaCertifyId).HasColumnName("captcha_certify_id").HasMaxLength(128);
+            entity.Property(attempt => attempt.ClientIp).HasColumnName("client_ip").HasColumnType("inet");
+            entity.Property(attempt => attempt.TraceId).HasColumnName("trace_id").HasMaxLength(128);
+            entity.Property(attempt => attempt.ClientTimeOffsetMs).HasColumnName("client_time_offset_ms");
+            entity.Property(attempt => attempt.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
+            entity.Property(attempt => attempt.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.HasIndex(attempt => new { attempt.TenantId, attempt.TaskId, attempt.ArrivalSequence }).IsUnique();
+            entity.HasIndex(attempt => new { attempt.TenantId, attempt.UserId, attempt.CreatedAt });
+            entity.HasOne(attempt => attempt.Task)
+                .WithMany(task => task.Attempts)
+                .HasForeignKey(attempt => new { attempt.TaskId, attempt.TenantId })
+                .HasPrincipalKey(task => new { task.Id, task.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(attempt => attempt.User)
+                .WithMany()
+                .HasForeignKey(attempt => attempt.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(attempt => attempt.UserMembership)
+                .WithMany()
+                .HasForeignKey(attempt => new { attempt.TenantId, attempt.UserId })
+                .HasPrincipalKey(userTenant => new { userTenant.TenantId, userTenant.UserId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(attempt => attempt.AssignedTaskRole)
+                .WithMany()
+                .HasForeignKey(attempt => new { attempt.AssignedTaskRoleId, attempt.TaskId, attempt.TenantId })
+                .HasPrincipalKey(role => new { role.Id, role.TaskId, role.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    /// <summary>
+    /// Configures final claiming assignments and the per-role active uniqueness guard.
+    /// </summary>
+    private static void ConfigureClaimAssignments(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ClaimAssignment>(entity =>
+        {
+            entity.ToTable("claim_assignments", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_claim_assignments_status",
+                    "status IN ('active', 'revoked')");
+            });
+            entity.HasKey(assignment => assignment.Id);
+            entity.Property(assignment => assignment.Id).HasColumnName("id");
+            entity.Property(assignment => assignment.TenantId).HasColumnName("tenant_id");
+            entity.Property(assignment => assignment.TaskId).HasColumnName("task_id");
+            entity.Property(assignment => assignment.TaskRoleId).HasColumnName("task_role_id");
+            entity.Property(assignment => assignment.UserId).HasColumnName("user_id");
+            entity.Property(assignment => assignment.AttemptId).HasColumnName("attempt_id");
+            entity.Property(assignment => assignment.AssignedAt).HasColumnName("assigned_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(assignment => assignment.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
+            entity.Property(assignment => assignment.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.Property(assignment => assignment.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.HasIndex(assignment => assignment.TaskRoleId)
+                .IsUnique()
+                .HasFilter("status = 'active'");
+            entity.HasIndex(assignment => new { assignment.TenantId, assignment.UserId, assignment.AssignedAt });
+            entity.HasOne(assignment => assignment.Task)
+                .WithMany(task => task.Assignments)
+                .HasForeignKey(assignment => new { assignment.TaskId, assignment.TenantId })
+                .HasPrincipalKey(task => new { task.Id, task.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(assignment => assignment.TaskRole)
+                .WithMany(role => role.Assignments)
+                .HasForeignKey(assignment => new { assignment.TaskRoleId, assignment.TaskId, assignment.TenantId })
+                .HasPrincipalKey(role => new { role.Id, role.TaskId, role.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(assignment => assignment.Attempt)
+                .WithMany(attempt => attempt.Assignments)
+                .HasForeignKey(assignment => new
+                {
+                    assignment.AttemptId,
+                    assignment.TaskId,
+                    assignment.TenantId,
+                    assignment.UserId
+                })
+                .HasPrincipalKey(attempt => new
+                {
+                    attempt.Id,
+                    attempt.TaskId,
+                    attempt.TenantId,
+                    attempt.UserId
+                })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(assignment => assignment.User)
+                .WithMany(user => user.ClaimAssignments)
+                .HasForeignKey(assignment => assignment.UserId)
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(assignment => assignment.UserMembership)
+                .WithMany()
+                .HasForeignKey(assignment => new { assignment.TenantId, assignment.UserId })
+                .HasPrincipalKey(userTenant => new { userTenant.TenantId, userTenant.UserId })
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    /// <summary>
+    /// Configures claim attempt role choices and their attempt-scoped uniqueness constraints.
+    /// </summary>
+    private static void ConfigureClaimAttemptChoices(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<ClaimAttemptChoice>(entity =>
+        {
+            entity.ToTable("claim_attempt_choices", table =>
+            {
+                table.HasCheckConstraint(
+                    "CK_claim_attempt_choices_result",
+                    "result IN ('pending', 'assigned', 'already_claimed', 'skipped_after_assignment', 'invalid_choice')");
+            });
+            entity.HasKey(choice => choice.Id);
+            entity.Property(choice => choice.Id).HasColumnName("id");
+            entity.Property(choice => choice.TenantId).HasColumnName("tenant_id");
+            entity.Property(choice => choice.AttemptId).HasColumnName("attempt_id");
+            entity.Property(choice => choice.TaskId).HasColumnName("task_id");
+            entity.Property(choice => choice.TaskRoleId).HasColumnName("task_role_id");
+            entity.Property(choice => choice.PreferenceOrder).HasColumnName("preference_order").IsRequired();
+            entity.Property(choice => choice.Result).HasColumnName("result").HasMaxLength(64).IsRequired();
+            entity.Property(choice => choice.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").IsRequired();
+            entity.HasIndex(choice => new { choice.AttemptId, choice.PreferenceOrder }).IsUnique();
+            entity.HasIndex(choice => new { choice.AttemptId, choice.TaskRoleId }).IsUnique();
+            entity.HasOne(choice => choice.Attempt)
+                .WithMany(attempt => attempt.Choices)
+                .HasForeignKey(choice => new { choice.AttemptId, choice.TaskId, choice.TenantId })
+                .HasPrincipalKey(attempt => new { attempt.Id, attempt.TaskId, attempt.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(choice => choice.Task)
+                .WithMany()
+                .HasForeignKey(choice => new { choice.TaskId, choice.TenantId })
+                .HasPrincipalKey(task => new { task.Id, task.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(choice => choice.TaskRole)
+                .WithMany(role => role.AttemptChoices)
+                .HasForeignKey(choice => new { choice.TaskRoleId, choice.TaskId, choice.TenantId })
+                .HasPrincipalKey(role => new { role.Id, role.TaskId, role.TenantId })
+                .OnDelete(DeleteBehavior.Restrict);
         });
     }
 }

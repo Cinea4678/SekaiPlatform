@@ -22,5 +22,6 @@ grep -q '"status":"healthy"' "$internal_body"
 grep -q '"service":"auth-service"' "$internal_body"
 grep -q '"service":"asset-service"' "$internal_body"
 grep -q '"service":"search-service"' "$internal_body"
+grep -q '"service":"claim-service"' "$internal_body"
 
 printf 'Phase 1 smoke checks passed for %s\n' "$API_BASE_URL"

@@ -902,6 +902,7 @@ public sealed class AssetsApiTests : IDisposable
             ["InternalServices:AuthService"] = "http://auth-service",
             ["InternalServices:AssetService"] = "http://asset-service",
             ["InternalServices:SearchService"] = "http://search-service",
+            ["InternalServices:ClaimService"] = "http://claim-service",
             ["Jwt:Issuer"] = "sekai-platform",
             ["Jwt:Audience"] = "sekai-platform",
             ["Jwt:SigningKey"] = "replace-with-local-development-signing-key",

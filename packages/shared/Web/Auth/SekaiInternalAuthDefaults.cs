@@ -51,6 +51,11 @@ public static class SekaiInternalAuthDefaults
     public const string SyncWorkerActor = "sync-worker";
 
     /// <summary>
+    /// Claim Service audience and actor name.
+    /// </summary>
+    public const string ClaimServiceActor = "claim-service";
+
+    /// <summary>
     /// Scope for proxying user login to Auth Service.
     /// </summary>
     public const string AuthLoginScope = "auth.login";
@@ -114,4 +119,39 @@ public static class SekaiInternalAuthDefaults
     /// Scope for querying language assets through Search Service.
     /// </summary>
     public const string SearchQueryScope = "search.query";
+
+    /// <summary>
+    /// Scope for reading claiming tasks through Claim Service.
+    /// </summary>
+    public const string ClaimTasksReadScope = "claim.tasks.read";
+
+    /// <summary>
+    /// Scope for creating, updating, publishing, and cancelling claiming tasks through Claim Service.
+    /// </summary>
+    public const string ClaimTasksWriteScope = "claim.tasks.write";
+
+    /// <summary>
+    /// Scope for reading the current user's claiming assignments through Claim Service.
+    /// </summary>
+    public const string ClaimAssignmentsReadScope = "claim.assignments.read";
+
+    /// <summary>
+    /// Scope for reading public claiming attempts through Claim Service.
+    /// </summary>
+    public const string ClaimAttemptsReadScope = "claim.attempts.read";
+
+    /// <summary>
+    /// Scope for reading administrator claiming audit details through Claim Service.
+    /// </summary>
+    public const string ClaimAttemptsAuditReadScope = "claim.attempts.audit.read";
+
+    /// <summary>
+    /// Scope for writing claim attempts and claim decisions through Claim Service.
+    /// </summary>
+    public const string ClaimAttemptsWriteScope = "claim.attempts.write";
+
+    /// <summary>
+    /// Scope for reading client captcha configuration through Claim Service.
+    /// </summary>
+    public const string ClaimCaptchaConfigReadScope = "claim.captcha.config.read";
 }

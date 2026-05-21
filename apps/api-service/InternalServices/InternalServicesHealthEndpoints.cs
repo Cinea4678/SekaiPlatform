@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 internal static class InternalServicesHealthEndpoints
 {
     /// <summary>
-    /// Registers the aggregate health endpoint for Auth, Asset, and Search services.
+    /// Registers the aggregate health endpoint for Auth, Asset, Search, and Claim services.
     /// </summary>
     public static IEndpointRouteBuilder MapInternalServicesHealthEndpoints(this IEndpointRouteBuilder app)
     {
@@ -17,7 +17,8 @@ internal static class InternalServicesHealthEndpoints
             var checks = await Task.WhenAll(
                 CheckHealthAsync(httpClientFactory, "auth-service", cancellationToken),
                 CheckHealthAsync(httpClientFactory, "asset-service", cancellationToken),
-                CheckHealthAsync(httpClientFactory, "search-service", cancellationToken));
+                CheckHealthAsync(httpClientFactory, "search-service", cancellationToken),
+                CheckHealthAsync(httpClientFactory, "claim-service", cancellationToken));
 
             var isHealthy = checks.All(check => check.Healthy);
             var response = new InternalServicesHealthResponse(

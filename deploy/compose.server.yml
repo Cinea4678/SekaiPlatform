@@ -16,6 +16,15 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   elasticsearch:
     image: ${SEKAI_IMAGE_PREFIX:?}/elasticsearch:${SEKAI_IMAGE_TAG:?}
     restart: unless-stopped
@@ -41,6 +50,7 @@ services:
       InternalServices__AuthService: "http://auth-service:8080"
       InternalServices__AssetService: "http://asset-service:8080"
       InternalServices__SearchService: "http://search-service:8080"
+      InternalServices__ClaimService: "http://claim-service:8080"
       Jwt__Issuer: ${JWT_ISSUER:?}
       Jwt__Audience: ${JWT_AUDIENCE:?}
       Jwt__SigningKey: ${JWT_SIGNING_KEY:?}
@@ -62,6 +72,8 @@ services:
       asset-service:
         condition: service_started
       search-service:
+        condition: service_started
+      claim-service:
         condition: service_started
 
   auth-service:
@@ -121,6 +133,27 @@ services:
     depends_on:
       asset-service:
         condition: service_started
+
+  claim-service:
+    image: ${SEKAI_IMAGE_PREFIX:?}/claim-service:${SEKAI_IMAGE_TAG:?}
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB:?};Username=${POSTGRES_USER:?};Password=${POSTGRES_PASSWORD:?}"
+      ConnectionStrings__Redis: "redis:6379"
+      Captcha__Provider: aliyun
+      Captcha__Region: ${CLAIM_CAPTCHA_REGION:-cn}
+      Captcha__Prefix: ${CLAIM_CAPTCHA_PREFIX:?}
+      Captcha__SceneId: ${CLAIM_CAPTCHA_SCENE_ID:?}
+      Captcha__Endpoint: ${CLAIM_CAPTCHA_ENDPOINT:-captcha.cn-shanghai.aliyuncs.com}
+      InternalAuth__Issuer: ${INTERNAL_AUTH_ISSUER:?}
+      InternalAuth__Actor: claim-service
+      InternalAuth__PublicKeys__api-service: ${API_SERVICE_INTERNAL_PUBLIC_KEY:?}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   search-service:
     image: ${SEKAI_IMAGE_PREFIX:?}/search-service:${SEKAI_IMAGE_TAG:?}
