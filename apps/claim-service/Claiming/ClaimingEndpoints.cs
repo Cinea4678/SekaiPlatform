@@ -1,8 +1,6 @@
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 using SekaiPlatform.Shared.Web.Auth;
 using SekaiPlatform.Shared.Web.Context;
-using SekaiPlatform.Shared.Web.Responses;
 
 namespace SekaiPlatform.ClaimService.Claiming;
 
@@ -12,7 +10,7 @@ namespace SekaiPlatform.ClaimService.Claiming;
 internal static class ClaimingEndpoints
 {
     /// <summary>
-    /// Registers internal claiming endpoints for Milestone 2 service skeleton delivery.
+    /// Registers internal claiming endpoints for service-time, captcha, task, and later claim flows.
     /// </summary>
     public static IEndpointRouteBuilder MapClaimingEndpoints(this IEndpointRouteBuilder app)
     {
@@ -38,12 +36,31 @@ internal static class ClaimingEndpoints
             SekaiInternalAuthDefaults.ClaimCaptchaConfigReadScope);
 
         Secure(
-            app.MapGet("/internal/claiming/tasks", NotImplemented),
+            app.MapGet("/internal/claiming/tasks", async Task<IResult> (
+                HttpContext httpContext,
+                ClaimingTaskApplicationService taskService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                if (!ClaimingQueryReader.TryReadTaskListQuery(httpContext, out var query, out var error))
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        error);
+                }
+
+                return await taskService.ListTasksAsync(query, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimTasksReadScope);
         Secure(
-            app.MapGet("/internal/claiming/tasks/{claimTaskId:long}", (
+            app.MapGet("/internal/claiming/tasks/{claimTaskId:long}", async Task<IResult> (
                 long claimTaskId,
-                ICurrentRequestContextAccessor contextAccessor) => NotImplemented(contextAccessor)),
+                ClaimingTaskApplicationService taskService,
+                CancellationToken cancellationToken) =>
+            {
+                return await taskService.GetTaskAsync(claimTaskId, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimTasksReadScope);
         Secure(
             app.MapPost("/internal/claiming/tasks/{claimTaskId:long}/claim", (
@@ -51,28 +68,82 @@ internal static class ClaimingEndpoints
                 ICurrentRequestContextAccessor contextAccessor) => NotImplemented(contextAccessor)),
             SekaiInternalAuthDefaults.ClaimAttemptsWriteScope);
         Secure(
-            app.MapGet("/internal/claiming/my-assignments", NotImplemented),
+            app.MapGet("/internal/claiming/my-assignments", async Task<IResult> (
+                HttpContext httpContext,
+                ClaimingTaskApplicationService taskService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                if (!ClaimingQueryReader.TryReadMyAssignmentsQuery(httpContext, out var query))
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        "分页参数无效。");
+                }
+
+                return await taskService.ListMyAssignmentsAsync(query, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimAssignmentsReadScope);
         Secure(
             app.MapGet("/internal/claiming/attempts", NotImplemented),
             SekaiInternalAuthDefaults.ClaimAttemptsReadScope);
         Secure(
-            app.MapPost("/internal/claiming/admin/tasks", NotImplemented),
+            app.MapPost("/internal/claiming/admin/tasks", async Task<IResult> (
+                HttpContext httpContext,
+                ClaimingTaskApplicationService taskService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                var request = await ClaimTaskCreateRequest.ReadAsync(httpContext.Request.Body, cancellationToken);
+                if (request is null)
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        "请求体无效。");
+                }
+
+                return await taskService.CreateTaskAsync(request, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimTasksWriteScope);
         Secure(
-            app.MapPatch("/internal/claiming/admin/tasks/{claimTaskId:long}", (
+            app.MapPatch("/internal/claiming/admin/tasks/{claimTaskId:long}", async Task<IResult> (
                 long claimTaskId,
-                ICurrentRequestContextAccessor contextAccessor) => NotImplemented(contextAccessor)),
+                HttpContext httpContext,
+                ClaimingTaskApplicationService taskService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                var request = await ClaimTaskUpdateRequest.ReadAsync(httpContext.Request.Body, cancellationToken);
+                if (request is null)
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        "请求体无效。");
+                }
+
+                return await taskService.UpdateTaskAsync(claimTaskId, request, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimTasksWriteScope);
         Secure(
-            app.MapPost("/internal/claiming/admin/tasks/{claimTaskId:long}/publish", (
+            app.MapPost("/internal/claiming/admin/tasks/{claimTaskId:long}/publish", async Task<IResult> (
                 long claimTaskId,
-                ICurrentRequestContextAccessor contextAccessor) => NotImplemented(contextAccessor)),
+                ClaimingTaskApplicationService taskService,
+                CancellationToken cancellationToken) =>
+            {
+                return await taskService.PublishTaskAsync(claimTaskId, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimTasksWriteScope);
         Secure(
-            app.MapPost("/internal/claiming/admin/tasks/{claimTaskId:long}/cancel", (
+            app.MapPost("/internal/claiming/admin/tasks/{claimTaskId:long}/cancel", async Task<IResult> (
                 long claimTaskId,
-                ICurrentRequestContextAccessor contextAccessor) => NotImplemented(contextAccessor)),
+                ClaimingTaskApplicationService taskService,
+                CancellationToken cancellationToken) =>
+            {
+                return await taskService.CancelTaskAsync(claimTaskId, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimTasksWriteScope);
         Secure(
             app.MapGet("/internal/claiming/admin/attempts", NotImplemented),
@@ -95,25 +166,9 @@ internal static class ClaimingEndpoints
 
     private static IResult NotImplemented(ICurrentRequestContextAccessor contextAccessor)
     {
-        return Results.Json(
-            new ErrorResponse("抢活业务接口尚未实现。", contextAccessor.GetCurrent().TraceId),
-            statusCode: StatusCodes.Status501NotImplemented);
+        return ClaimingEndpointResults.Error(
+            contextAccessor,
+            StatusCodes.Status501NotImplemented,
+            "抢活业务接口尚未实现。");
     }
 }
-
-/// <summary>
-/// Response containing Claim Service time for frontend countdown calibration.
-/// </summary>
-internal sealed record ClaimServerTimeResponse(
-    [property: JsonPropertyName("server_time")] DateTimeOffset ServerTime);
-
-/// <summary>
-/// Response containing public Aliyun captcha settings for frontend initialization.
-/// </summary>
-internal sealed record ClaimCaptchaConfigResponse(
-    [property: JsonPropertyName("provider")] string Provider,
-    [property: JsonPropertyName("region")] string Region,
-    [property: JsonPropertyName("prefix")] string Prefix,
-    [property: JsonPropertyName("scene_id")] string SceneId,
-    [property: JsonPropertyName("script_url")] string ScriptUrl,
-    [property: JsonPropertyName("mode")] string Mode);

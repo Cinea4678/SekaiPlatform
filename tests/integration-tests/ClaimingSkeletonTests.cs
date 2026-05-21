@@ -22,11 +22,15 @@ using ClaimServiceProgram = ClaimService::Program;
 namespace SekaiPlatform.IntegrationTests;
 
 /// <summary>
-/// Verifies the Milestone 2 claiming data model, internal service skeleton, and API proxy wiring.
+/// Verifies claiming data model constraints, task read/write endpoints, and API proxy wiring.
 /// </summary>
 [Collection(IntegrationTestCollection.Name)]
 public sealed class ClaimingSkeletonTests
 {
+    private const string ClaimTaskRoleStatusNotOpen = "not_open";
+    private const string ClaimTaskRoleStatusAssigned = "assigned";
+    private const string ClaimTaskRoleStatusTaskCancelled = "task_cancelled";
+
     private readonly IntegrationTestDatabaseFixture fixture;
 
     /// <summary>
@@ -54,7 +58,7 @@ public sealed class ClaimingSkeletonTests
         {
             TenantId = tenant.Id,
             Title = $"抢活骨架任务 {suffix}",
-            Description = "Milestone 2 schema test",
+            Description = "claiming schema test",
             WordCount = 1200,
             DeadlineAt = now.AddDays(1),
             UnlockAt = now.AddMinutes(-1),
@@ -160,7 +164,7 @@ public sealed class ClaimingSkeletonTests
     }
 
     /// <summary>
-    /// Verifies Claim Service internal endpoints enforce token actor/scope and expose skeleton responses.
+    /// Verifies Claim Service internal endpoints enforce token actor/scope and preserve unfinished claim flow responses.
     /// </summary>
     [Fact]
     public async Task ClaimServiceInternalEndpoints_RequireInternalTokenAndReturnSkeletonResponses()
@@ -209,8 +213,19 @@ public sealed class ClaimingSkeletonTests
             "/internal/claiming/tasks",
             SekaiInternalAuthDefaults.ClaimTasksReadScope,
             userContext);
-        Assert.Equal(HttpStatusCode.NotImplemented, tasks.StatusCode);
-        await AssertStandardErrorAsync(tasks);
+        Assert.Equal(HttpStatusCode.OK, tasks.StatusCode);
+        var tasksJson = await ReadJsonAsync(tasks);
+        Assert.True(tasksJson.RootElement.TryGetProperty("items", out _));
+
+        using var claim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            "/internal/claiming/tasks/1/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            userContext,
+            new { });
+        Assert.Equal(HttpStatusCode.NotImplemented, claim.StatusCode);
+        await AssertStandardErrorAsync(claim);
     }
 
     /// <summary>
@@ -245,6 +260,21 @@ public sealed class ClaimingSkeletonTests
             login.UserId,
             login.TenantId);
 
+        using var taskList = await SendWithBearerAsync(
+            client,
+            HttpMethod.Get,
+            "/api/claiming/tasks?include_demo=true",
+            login.Token);
+        Assert.Equal(HttpStatusCode.OK, taskList.StatusCode);
+        var taskListRequest = claimHandler.Requests.Last();
+        Assert.Equal("/internal/claiming/tasks", taskListRequest.Path);
+        Assert.Equal("?include_demo=true", taskListRequest.Query);
+        AssertClaimToken(
+            taskListRequest.Token,
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            login.UserId,
+            login.TenantId);
+
         using var normalAdmin = await SendWithBearerAsync(
             client,
             HttpMethod.Post,
@@ -252,7 +282,7 @@ public sealed class ClaimingSkeletonTests
             login.Token,
             "{}");
         Assert.Equal(HttpStatusCode.Forbidden, normalAdmin.StatusCode);
-        Assert.Single(claimHandler.Requests);
+        Assert.Equal(2, claimHandler.Requests.Count);
 
         var adminLogin = await LoginAsync(
             client,
@@ -283,7 +313,367 @@ public sealed class ClaimingSkeletonTests
             "/api/claiming/server-time",
             noTenantLogin.Token);
         Assert.Equal(HttpStatusCode.Forbidden, noTenant.StatusCode);
-        Assert.Equal(2, claimHandler.Requests.Count);
+        Assert.Equal(3, claimHandler.Requests.Count);
+    }
+
+    /// <summary>
+    /// Verifies Claim Service task administration lifecycle and visibility rules for Milestone 3.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceTaskAdminEndpoints_CreateUpdatePublishAndCancelTasks()
+    {
+        var adminContext = await GetTenantAdminUserContextAsync();
+        var normalContext = await GetNormalUserContextAsync();
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+        var now = DateTimeOffset.UtcNow;
+        var title = $"Milestone 3 抢活任务 {Guid.NewGuid():N}";
+
+        using var normalCreate = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            "/internal/claiming/admin/tasks",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            normalContext,
+            new
+            {
+                title = $"{title} 普通成员禁止创建",
+                unlock_at = now.AddHours(1),
+                role_keys = new[] { ClaimRoleKeys.Timing }
+            });
+        Assert.Equal(HttpStatusCode.Forbidden, normalCreate.StatusCode);
+
+        using var create = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            "/internal/claiming/admin/tasks",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext,
+            new
+            {
+                title,
+                description = "初始说明",
+                word_count = 1200,
+                deadline_at = now.AddDays(1),
+                unlock_at = now.AddHours(1),
+                role_keys = new[] { ClaimRoleKeys.Timing, ClaimRoleKeys.Proofreading }
+            });
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        var createdJson = await ReadJsonAsync(create);
+        var taskId = createdJson.RootElement.GetProperty("task_id").GetInt64();
+        Assert.Equal(ClaimTaskStatuses.Draft, createdJson.RootElement.GetProperty("status").GetString());
+        Assert.False(createdJson.RootElement.GetProperty("is_demo").GetBoolean());
+        Assert.Equal(
+            [ClaimRoleKeys.Proofreading, ClaimRoleKeys.Timing],
+            createdJson.RootElement.GetProperty("roles")
+                .EnumerateArray()
+                .Select(role => role.GetProperty("role_key").GetString()!)
+                .ToArray());
+        Assert.All(createdJson.RootElement.GetProperty("roles").EnumerateArray(), role =>
+        {
+            Assert.Equal(ClaimTaskRoleStatusNotOpen, role.GetProperty("status").GetString());
+        });
+
+        using var normalDraftList = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, normalDraftList.StatusCode);
+        AssertTaskListDoesNotContain(await ReadJsonAsync(normalDraftList), taskId);
+
+        using var adminDraftList = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?status=draft",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            adminContext);
+        Assert.Equal(HttpStatusCode.OK, adminDraftList.StatusCode);
+        AssertTaskListContains(await ReadJsonAsync(adminDraftList), taskId);
+
+        using var duplicateRolePatch = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Patch,
+            $"/internal/claiming/admin/tasks/{taskId}",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext,
+            new { role_keys = new[] { ClaimRoleKeys.Timing, ClaimRoleKeys.Timing } });
+        Assert.Equal(HttpStatusCode.BadRequest, duplicateRolePatch.StatusCode);
+        await AssertStandardErrorAsync(duplicateRolePatch);
+
+        using var emptyRolePatch = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Patch,
+            $"/internal/claiming/admin/tasks/{taskId}",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext,
+            new { role_keys = Array.Empty<string>() });
+        Assert.Equal(HttpStatusCode.BadRequest, emptyRolePatch.StatusCode);
+
+        using var patch = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Patch,
+            $"/internal/claiming/admin/tasks/{taskId}",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext,
+            new
+            {
+                title = $"{title} Updated",
+                description = (string?)null,
+                role_keys = new[] { ClaimRoleKeys.TranslationApproval, ClaimRoleKeys.Typesetting }
+            });
+        Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
+        var patchedJson = await ReadJsonAsync(patch);
+        Assert.Equal($"{title} Updated", patchedJson.RootElement.GetProperty("title").GetString());
+        Assert.Equal(JsonValueKind.Null, patchedJson.RootElement.GetProperty("description").ValueKind);
+        Assert.Equal(
+            [ClaimRoleKeys.TranslationApproval, ClaimRoleKeys.Typesetting],
+            patchedJson.RootElement.GetProperty("roles")
+                .EnumerateArray()
+                .Select(role => role.GetProperty("role_key").GetString()!)
+                .ToArray());
+
+        using var publish = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/admin/tasks/{taskId}/publish",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext);
+        Assert.Equal(HttpStatusCode.OK, publish.StatusCode);
+        var publishedJson = await ReadJsonAsync(publish);
+        Assert.Equal(ClaimTaskStatuses.Published, publishedJson.RootElement.GetProperty("status").GetString());
+        Assert.All(publishedJson.RootElement.GetProperty("roles").EnumerateArray(), role =>
+        {
+            Assert.Equal(ClaimTaskRoleStatusNotOpen, role.GetProperty("status").GetString());
+        });
+
+        using var normalPublishedList = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, normalPublishedList.StatusCode);
+        AssertTaskListContains(await ReadJsonAsync(normalPublishedList), taskId);
+
+        using var patchPublished = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Patch,
+            $"/internal/claiming/admin/tasks/{taskId}",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext,
+            new { title = $"{title} Forbidden" });
+        Assert.Equal(HttpStatusCode.Conflict, patchPublished.StatusCode);
+        await AssertStandardErrorAsync(patchPublished);
+
+        using var cancel = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/admin/tasks/{taskId}/cancel",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext);
+        Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
+        var cancelledJson = await ReadJsonAsync(cancel);
+        Assert.Equal(ClaimTaskStatuses.Cancelled, cancelledJson.RootElement.GetProperty("status").GetString());
+        Assert.All(cancelledJson.RootElement.GetProperty("roles").EnumerateArray(), role =>
+        {
+            Assert.Equal(ClaimTaskRoleStatusTaskCancelled, role.GetProperty("status").GetString());
+        });
+
+        using var cancelAgain = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/admin/tasks/{taskId}/cancel",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext);
+        Assert.Equal(HttpStatusCode.Conflict, cancelAgain.StatusCode);
+
+        using var normalCancelledDetail = await SendClaimInternalAsync(
+            client,
+            $"/internal/claiming/tasks/{taskId}",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.NotFound, normalCancelledDetail.StatusCode);
+    }
+
+    /// <summary>
+    /// Verifies Demo provisioning and task query validation stay within Milestone 3 boundaries.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceTaskQueries_ValidateParametersAndProvisionDemoOnDemand()
+    {
+        var (normalContext, adminContext) = await CreateIsolatedTenantContextsAsync();
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+        var demoCountBefore = await CountDemoTasksAsync(normalContext.TenantId);
+
+        using var includeDemoFalse = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?include_demo=false",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, includeDemoFalse.StatusCode);
+        Assert.Equal(demoCountBefore, await CountDemoTasksAsync(normalContext.TenantId));
+
+        using var invalidRole = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?role_key=bad",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.BadRequest, invalidRole.StatusCode);
+        await AssertStandardErrorAsync(invalidRole);
+
+        using var invalidPage = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?page=0",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.BadRequest, invalidPage.StatusCode);
+
+        using var excessivePage = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?page=101&page_size=100",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.BadRequest, excessivePage.StatusCode);
+
+        using var invalidCreate = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            "/internal/claiming/admin/tasks",
+            SekaiInternalAuthDefaults.ClaimTasksWriteScope,
+            adminContext,
+            new
+            {
+                title = "非法职能抢活任务",
+                unlock_at = DateTimeOffset.UtcNow.AddHours(1),
+                role_keys = new[] { "bad_role" }
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidCreate.StatusCode);
+        await AssertStandardErrorAsync(invalidCreate);
+
+        using var includeDemoTrue = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?include_demo=true",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, includeDemoTrue.StatusCode);
+        var demoCountAfterFirstRead = await CountDemoTasksAsync(normalContext.TenantId);
+        Assert.True(demoCountAfterFirstRead >= demoCountBefore);
+        Assert.True(demoCountAfterFirstRead <= demoCountBefore + 1);
+        var demoJson = await ReadJsonAsync(includeDemoTrue);
+        var demoTask = demoJson.RootElement.GetProperty("items")
+            .EnumerateArray()
+            .First(item => item.GetProperty("is_demo").GetBoolean());
+        Assert.Equal(ClaimTaskStatuses.Published, demoTask.GetProperty("status").GetString());
+        Assert.Equal(5, demoTask.GetProperty("roles").GetArrayLength());
+        Assert.All(demoTask.GetProperty("roles").EnumerateArray(), role =>
+        {
+            Assert.Equal(JsonValueKind.Null, role.GetProperty("assignment").ValueKind);
+        });
+
+        using var includeDemoAgain = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?include_demo=true",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, includeDemoAgain.StatusCode);
+        Assert.Equal(demoCountAfterFirstRead, await CountDemoTasksAsync(normalContext.TenantId));
+
+        await using var dbContext = fixture.CreateDbContext();
+        var demoTaskIds = await dbContext.ClaimTasks
+            .Where(task => task.TenantId == normalContext.TenantId && task.IsDemo)
+            .Select(task => task.Id)
+            .ToArrayAsync();
+        Assert.Empty(await dbContext.ClaimAttempts
+            .Where(attempt => demoTaskIds.Contains(attempt.TaskId))
+            .ToArrayAsync());
+        Assert.Empty(await dbContext.ClaimAssignments
+            .Where(assignment => demoTaskIds.Contains(assignment.TaskId))
+            .ToArrayAsync());
+    }
+
+    /// <summary>
+    /// Verifies concurrent first reads do not duplicate the on-demand Demo task for a tenant.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceDemoProvisioning_IsIdempotentUnderConcurrentReads()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        var pendingResponses = Enumerable.Range(0, 6)
+            .Select(_ => SendClaimInternalAsync(
+                client,
+                "/internal/claiming/tasks?include_demo=true",
+                SekaiInternalAuthDefaults.ClaimTasksReadScope,
+                normalContext))
+            .ToArray();
+        var responses = await Task.WhenAll(pendingResponses);
+        try
+        {
+            Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+        }
+        finally
+        {
+            foreach (var response in responses)
+            {
+                response.Dispose();
+            }
+        }
+
+        await using var dbContext = fixture.CreateDbContext();
+        var demoTask = await dbContext.ClaimTasks.SingleAsync(task =>
+            task.TenantId == normalContext.TenantId
+            && task.IsDemo
+            && task.Status == ClaimTaskStatuses.Published);
+        var roleCount = await dbContext.ClaimTaskRoles.CountAsync(role =>
+            role.TenantId == normalContext.TenantId
+            && role.TaskId == demoTask.Id);
+        Assert.Equal(5, roleCount);
+    }
+
+    /// <summary>
+    /// Verifies assignment projections expose winner nicknames and the current user's active results.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceReadModels_ReturnAssignmentNicknamesAndMyAssignments()
+    {
+        var normalContext = await GetNormalUserContextAsync();
+        var (taskId, assignmentId) = await SeedClaimAssignmentAsync(normalContext);
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        using var detail = await SendClaimInternalAsync(
+            client,
+            $"/internal/claiming/tasks/{taskId}",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
+        var detailJson = await ReadJsonAsync(detail);
+        var assignment = detailJson.RootElement.GetProperty("roles")[0].GetProperty("assignment");
+        Assert.Equal(ClaimTaskRoleStatusAssigned, detailJson.RootElement.GetProperty("roles")[0].GetProperty("status").GetString());
+        Assert.Equal(assignmentId, assignment.GetProperty("assignment_id").GetInt64());
+        Assert.Equal("集成测试普通用户", assignment.GetProperty("nickname").GetString());
+
+        using var myAssignments = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/my-assignments?page=1&page_size=20",
+            SekaiInternalAuthDefaults.ClaimAssignmentsReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, myAssignments.StatusCode);
+        var myAssignmentsJson = await ReadJsonAsync(myAssignments);
+        var item = myAssignmentsJson.RootElement.GetProperty("items")
+            .EnumerateArray()
+            .Single(row => row.GetProperty("assignment_id").GetInt64() == assignmentId);
+        Assert.Equal(taskId, item.GetProperty("task_id").GetInt64());
+        Assert.Equal(ClaimRoleKeys.Timing, item.GetProperty("role_key").GetString());
+
+        using var invalidPage = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/my-assignments?page=101&page_size=100",
+            SekaiInternalAuthDefaults.ClaimAssignmentsReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.BadRequest, invalidPage.StatusCode);
     }
 
     /// <summary>
@@ -340,13 +730,140 @@ public sealed class ClaimingSkeletonTests
         return new UserContext(user.Id, tenant.Id);
     }
 
+    private async Task<UserContext> GetTenantAdminUserContextAsync()
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        var tenant = await dbContext.Tenants.SingleAsync(item => item.Name == IntegrationTestDatabaseFixture.TenantName);
+        var user = await dbContext.Users.SingleAsync(item => item.QqId == IntegrationTestDatabaseFixture.TenantAdminQqId);
+        return new UserContext(user.Id, tenant.Id);
+    }
+
+    private async Task<(UserContext NormalContext, UserContext AdminContext)> CreateIsolatedTenantContextsAsync()
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var tenant = new Tenant
+        {
+            Name = $"抢活隔离测试租户 {Guid.NewGuid():N}"
+        };
+        var normalUser = new User
+        {
+            DisplayName = "抢活隔离普通用户",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var adminUser = new User
+        {
+            DisplayName = "抢活隔离管理员",
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        dbContext.AddRange(tenant, normalUser, adminUser);
+        await dbContext.SaveChangesAsync();
+
+        dbContext.UserTenants.AddRange(
+            new UserTenant
+            {
+                TenantId = tenant.Id,
+                UserId = normalUser.Id,
+                Role = UserTenantRoles.Normal,
+                Status = UserTenantStatuses.Active,
+                CreatedAt = now,
+                UpdatedAt = now
+            },
+            new UserTenant
+            {
+                TenantId = tenant.Id,
+                UserId = adminUser.Id,
+                Role = UserTenantRoles.Admin,
+                Status = UserTenantStatuses.Active,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        await dbContext.SaveChangesAsync();
+        return (new UserContext(normalUser.Id, tenant.Id), new UserContext(adminUser.Id, tenant.Id));
+    }
+
+    private async Task<int> CountDemoTasksAsync(long tenantId)
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        return await dbContext.ClaimTasks.CountAsync(task => task.TenantId == tenantId && task.IsDemo);
+    }
+
+    private async Task<(long TaskId, long AssignmentId)> SeedClaimAssignmentAsync(UserContext userContext)
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var suffix = Guid.NewGuid().ToString("N");
+        var task = new ClaimTask
+        {
+            TenantId = userContext.TenantId,
+            Title = $"抢活结果投影任务 {suffix}",
+            Description = "assignment projection test",
+            WordCount = 800,
+            DeadlineAt = now.AddDays(1),
+            UnlockAt = now.AddMinutes(-1),
+            Status = ClaimTaskStatuses.Published,
+            IsDemo = false,
+            CreatedBy = userContext.UserId,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        dbContext.ClaimTasks.Add(task);
+        await dbContext.SaveChangesAsync();
+
+        var role = new ClaimTaskRole
+        {
+            TenantId = userContext.TenantId,
+            TaskId = task.Id,
+            RoleKey = ClaimRoleKeys.Timing,
+            RoleLabel = "时轴",
+            SortOrder = 3,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        dbContext.ClaimTaskRoles.Add(role);
+        await dbContext.SaveChangesAsync();
+
+        var attempt = CreateSucceededAttempt(userContext.TenantId, task.Id, userContext.UserId, role.Id, now, 900_000 + task.Id);
+        dbContext.ClaimAttempts.Add(attempt);
+        await dbContext.SaveChangesAsync();
+
+        var assignment = new ClaimAssignment
+        {
+            TenantId = userContext.TenantId,
+            TaskId = task.Id,
+            TaskRoleId = role.Id,
+            UserId = userContext.UserId,
+            AttemptId = attempt.Id,
+            AssignedAt = now,
+            Status = ClaimAssignmentStatuses.Active,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        dbContext.ClaimAssignments.Add(assignment);
+        await dbContext.SaveChangesAsync();
+        return (task.Id, assignment.Id);
+    }
+
     private static async Task<HttpResponseMessage> SendClaimInternalAsync(
         HttpClient client,
         string path,
         string scope,
         UserContext userContext)
     {
-        var request = new HttpRequestMessage(HttpMethod.Get, path);
+        return await SendClaimInternalAsync(client, HttpMethod.Get, path, scope, userContext);
+    }
+
+    private static async Task<HttpResponseMessage> SendClaimInternalAsync(
+        HttpClient client,
+        HttpMethod method,
+        string path,
+        string scope,
+        UserContext userContext,
+        object? body = null)
+    {
+        var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             IntegrationTestInternalAuth.Issue(
@@ -355,6 +872,11 @@ public sealed class ClaimingSkeletonTests
                 scope,
                 userContext.UserId,
                 userContext.TenantId));
+        if (body is not null)
+        {
+            request.Content = JsonContent.Create(body);
+        }
+
         return await client.SendAsync(request);
     }
 
@@ -367,10 +889,38 @@ public sealed class ClaimingSkeletonTests
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var json = await ReadJsonAsync(response);
+        if (json.RootElement.GetProperty("current_tenant").ValueKind == JsonValueKind.Null)
+        {
+            return await SwitchToDefaultTenantAsync(client, json);
+        }
+
         return new LoginResult(
             json.RootElement.GetProperty("access_token").GetString()!,
             json.RootElement.GetProperty("user").GetProperty("id").GetInt64(),
             json.RootElement.GetProperty("current_tenant").GetProperty("id").GetInt64());
+    }
+
+    private static async Task<LoginResult> SwitchToDefaultTenantAsync(HttpClient client, JsonDocument loginJson)
+    {
+        var accessToken = loginJson.RootElement.GetProperty("access_token").GetString()!;
+        var defaultTenantId = loginJson.RootElement.GetProperty("tenants")
+            .EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == IntegrationTestDatabaseFixture.TenantName)
+            .GetProperty("id")
+            .GetInt64();
+
+        using var switchResponse = await SendWithBearerAsync(
+            client,
+            HttpMethod.Put,
+            "/api/auth/current-tenant",
+            accessToken,
+            JsonSerializer.Serialize(new { tenant_id = defaultTenantId }));
+        Assert.Equal(HttpStatusCode.OK, switchResponse.StatusCode);
+        var switchJson = await ReadJsonAsync(switchResponse);
+        return new LoginResult(
+            switchJson.RootElement.GetProperty("access_token").GetString()!,
+            switchJson.RootElement.GetProperty("user").GetProperty("id").GetInt64(),
+            switchJson.RootElement.GetProperty("current_tenant").GetProperty("id").GetInt64());
     }
 
     private static async Task<LoginWithoutTenantResult> LoginWithoutTenantAsync(
@@ -423,6 +973,18 @@ public sealed class ClaimingSkeletonTests
         var json = await ReadJsonAsync(response);
         Assert.True(json.RootElement.TryGetProperty("msg", out _));
         Assert.True(json.RootElement.TryGetProperty("trace_id", out _));
+    }
+
+    private static void AssertTaskListContains(JsonDocument document, long taskId)
+    {
+        Assert.Contains(document.RootElement.GetProperty("items").EnumerateArray(), item =>
+            item.GetProperty("task_id").GetInt64() == taskId);
+    }
+
+    private static void AssertTaskListDoesNotContain(JsonDocument document, long taskId)
+    {
+        Assert.DoesNotContain(document.RootElement.GetProperty("items").EnumerateArray(), item =>
+            item.GetProperty("task_id").GetInt64() == taskId);
     }
 
     private static void AssertClaimToken(string? token, string scope, long userId, long tenantId)
@@ -515,7 +1077,7 @@ public sealed class ClaimingSkeletonTests
     }
 
     /// <summary>
-    /// Captures API Service calls to Claim Service and returns Milestone 2 skeleton responses.
+    /// Captures API Service calls to Claim Service and returns representative claiming responses.
     /// </summary>
     private sealed class FakeClaimServiceHandler : HttpMessageHandler
     {
@@ -553,6 +1115,17 @@ public sealed class ClaimingSkeletonTests
                 {
                     Content = new StringContent(
                         """{"server_time":"2026-05-22T12:00:00Z"}""",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+
+            if (path == "/internal/claiming/tasks")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"items":[],"total":0,"page":1,"page_size":20}""",
                         Encoding.UTF8,
                         "application/json")
                 });

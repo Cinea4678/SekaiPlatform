@@ -9,6 +9,7 @@ builder.AddSekaiPlatformWebDefaults(SekaiAuthenticationMode.InternalToken);
 builder.Services.AddSekaiPlatformDatabase(builder.Configuration);
 builder.Services.Configure<ClaimCaptchaOptions>(builder.Configuration.GetSection(ClaimCaptchaOptions.SectionName));
 builder.Services.Configure<ClaimRedisOptions>(builder.Configuration.GetSection(ClaimRedisOptions.SectionName));
+builder.Services.AddScoped<ClaimingTaskApplicationService>();
 
 var app = builder.Build();
 
