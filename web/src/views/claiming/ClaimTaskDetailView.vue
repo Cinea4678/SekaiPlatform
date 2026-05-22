@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ClaimSubmitResponse, ClaimTask, ClaimTaskRole } from '@/api/claiming'
-import { ArrowDown, ArrowUp, CheckCircle2, Clock, RotateCcw, ShieldCheck } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, CheckCircle2, Clock, ListPlus, RotateCcw } from 'lucide-vue-next'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { getClaimServerTime, getClaimTask, submitClaim } from '@/api/claiming'
@@ -21,6 +21,7 @@ import {
   preloadAliyunClaimCaptchaScript,
 } from '@/lib/aliyunCaptcha'
 import {
+  canSelectClaimRolePreference,
   formatClaimCountdown,
   getClaimAttemptResultClass,
   getClaimAttemptResultLabel,
@@ -63,6 +64,28 @@ const canSubmit = computed(() => {
     && isClaimTaskOpen(task.value, serverNowMs.value)
     && !captchaPending.value
     && !submitting.value
+})
+const claimButtonLabel = computed(() => {
+  if (submitting.value) {
+    return '提交中'
+  }
+
+  if (captchaPending.value) {
+    return '验证码中'
+  }
+
+  if (selectedRoleIds.value.length === 0) {
+    return '请添加志愿'
+  }
+
+  if (task.value && !isClaimTaskOpen(task.value, serverNowMs.value)) {
+    const countdown = formatClaimCountdown(task.value, serverNowMs.value)
+    return task.value.status === 'published'
+      ? `${countdown} 后可抢`
+      : countdown
+  }
+
+  return '抢活'
 })
 
 onMounted(() => {
@@ -111,7 +134,7 @@ async function loadTask() {
     task.value = response
     if (!captchaPending.value && !submitting.value) {
       selectedRoleIds.value = selectedRoleIds.value.filter(id =>
-        response.roles.some(role => role.taskRoleId === id && role.status === 'available'),
+        response.roles.some(role => role.taskRoleId === id && canSelectClaimRolePreference(role.status)),
       )
     }
 
@@ -336,9 +359,16 @@ async function submitWithCaptcha(captchaVerifyParam: string, roleIdsSnapshot: nu
 
       <Card>
         <CardHeader>
-          <CardTitle class="text-base">
-            职能名额
-          </CardTitle>
+          <div class="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <CardTitle class="text-base">
+                职能名额
+              </CardTitle>
+              <p class="mt-1 text-xs text-muted-foreground">
+                点击职能添加到志愿列表，开放前也可以先选择；开放后再提交。
+              </p>
+            </div>
+          </div>
         </CardHeader>
         <CardContent class="space-y-4">
           <ClaimRoleSlots
@@ -347,11 +377,12 @@ async function submitWithCaptcha(captchaVerifyParam: string, roleIdsSnapshot: nu
             :selected-ids="selectedRoleIds"
             @toggle="toggleRole"
           />
-          <div v-if="selectedRoles.length" class="rounded-md border bg-background p-4">
-            <p class="text-sm font-medium">
-              志愿顺序
-            </p>
-            <div class="mt-3 space-y-2">
+          <div class="rounded-md border bg-background p-4">
+            <div class="flex items-center gap-2 text-sm font-medium">
+              <ListPlus :size="16" />
+              志愿列表
+            </div>
+            <div v-if="selectedRoles.length" class="mt-3 space-y-2">
               <div
                 v-for="(role, index) in selectedRoles"
                 :key="role.taskRoleId"
@@ -374,6 +405,9 @@ async function submitWithCaptcha(captchaVerifyParam: string, roleIdsSnapshot: nu
                   </Button>
                 </div>
               </div>
+            </div>
+            <div v-else class="mt-3 rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+              点击上方职能，添加志愿
             </div>
           </div>
 
@@ -398,11 +432,11 @@ async function submitWithCaptcha(captchaVerifyParam: string, roleIdsSnapshot: nu
             </p>
             <Button
               id="claim-captcha-button"
+              class="min-w-28"
               :disabled="!canSubmit"
               @click="startClaim"
             >
-              <ShieldCheck :size="16" class="mr-2" />
-              {{ submitting ? '提交中' : captchaPending ? '验证码中' : '抢活' }}
+              {{ claimButtonLabel }}
             </Button>
           </div>
         </CardContent>

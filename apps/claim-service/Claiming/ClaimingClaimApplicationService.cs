@@ -259,6 +259,16 @@ internal sealed class ClaimingClaimApplicationService(
             return PendingAttemptResult.WithError(NotFound());
         }
 
+        var now = DateTimeOffset.UtcNow;
+        if (task.IsDemo && ClaimDemoMaintenance.IsExpired(task.UnlockAt, now))
+        {
+            task.DeletedAt = now;
+            task.UpdatedAt = now;
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return PendingAttemptResult.WithError(NotFound());
+        }
+
         var roleIds = input.RoleChoices.Select(choice => choice.TaskRoleId).ToArray();
         var validRoleCount = await dbContext.ClaimTaskRoles.CountAsync(
             role =>
@@ -281,7 +291,6 @@ internal sealed class ClaimingClaimApplicationService(
         {
             return PendingAttemptResult.WithError(BadRequest("请求到达时间无效。"));
         }
-        var now = DateTimeOffset.UtcNow;
         var attempt = new ClaimAttempt
         {
             TenantId = requestContext.TenantId.Value,

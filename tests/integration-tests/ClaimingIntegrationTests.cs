@@ -539,7 +539,7 @@ public sealed class ClaimingIntegrationTests
         var (normalContext, adminContext) = await CreateIsolatedTenantContextsAsync();
         await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
         using var client = claimFactory.CreateClient();
-        var demoCountBefore = await CountDemoTasksAsync(normalContext.TenantId);
+        var demoCountBefore = await CountActiveDemoTasksAsync(normalContext.TenantId);
 
         using var includeDemoFalse = await SendClaimInternalAsync(
             client,
@@ -547,7 +547,7 @@ public sealed class ClaimingIntegrationTests
             SekaiInternalAuthDefaults.ClaimTasksReadScope,
             normalContext);
         Assert.Equal(HttpStatusCode.OK, includeDemoFalse.StatusCode);
-        Assert.Equal(demoCountBefore, await CountDemoTasksAsync(normalContext.TenantId));
+        Assert.Equal(demoCountBefore, await CountActiveDemoTasksAsync(normalContext.TenantId));
 
         using var invalidRole = await SendClaimInternalAsync(
             client,
@@ -586,20 +586,23 @@ public sealed class ClaimingIntegrationTests
         Assert.Equal(HttpStatusCode.BadRequest, invalidCreate.StatusCode);
         await AssertStandardErrorAsync(invalidCreate);
 
+        var beforeDemoRead = DateTimeOffset.UtcNow;
         using var includeDemoTrue = await SendClaimInternalAsync(
             client,
             "/internal/claiming/tasks?include_demo=true",
             SekaiInternalAuthDefaults.ClaimTasksReadScope,
             normalContext);
         Assert.Equal(HttpStatusCode.OK, includeDemoTrue.StatusCode);
-        var demoCountAfterFirstRead = await CountDemoTasksAsync(normalContext.TenantId);
-        Assert.True(demoCountAfterFirstRead >= demoCountBefore);
-        Assert.True(demoCountAfterFirstRead <= demoCountBefore + 1);
+        var demoCountAfterFirstRead = await CountActiveDemoTasksAsync(normalContext.TenantId);
+        Assert.Equal(demoCountBefore + 1, demoCountAfterFirstRead);
         var demoJson = await ReadJsonAsync(includeDemoTrue);
         var demoTask = demoJson.RootElement.GetProperty("items")
             .EnumerateArray()
             .First(item => item.GetProperty("is_demo").GetBoolean());
         Assert.Equal(ClaimTaskStatuses.Published, demoTask.GetProperty("status").GetString());
+        var demoUnlockAt = demoTask.GetProperty("unlock_at").GetDateTimeOffset();
+        Assert.True(demoUnlockAt > beforeDemoRead);
+        Assert.True(demoUnlockAt <= beforeDemoRead.Add(ClaimDemoMaintenance.RollInterval).AddSeconds(1));
         Assert.Equal(5, demoTask.GetProperty("roles").GetArrayLength());
         Assert.All(demoTask.GetProperty("roles").EnumerateArray(), role =>
         {
@@ -612,7 +615,7 @@ public sealed class ClaimingIntegrationTests
             SekaiInternalAuthDefaults.ClaimTasksReadScope,
             normalContext);
         Assert.Equal(HttpStatusCode.OK, includeDemoAgain.StatusCode);
-        Assert.Equal(demoCountAfterFirstRead, await CountDemoTasksAsync(normalContext.TenantId));
+        Assert.Equal(demoCountAfterFirstRead, await CountActiveDemoTasksAsync(normalContext.TenantId));
 
         await using var dbContext = fixture.CreateDbContext();
         var demoTaskIds = await dbContext.ClaimTasks
@@ -625,6 +628,48 @@ public sealed class ClaimingIntegrationTests
         Assert.Empty(await dbContext.ClaimAssignments
             .Where(assignment => demoTaskIds.Contains(assignment.TaskId))
             .ToArrayAsync());
+    }
+
+    /// <summary>
+    /// Verifies task lists put the newest unlock time first for the claiming lobby.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceTaskQueries_OrderTasksByNewestUnlockTime()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var now = DateTimeOffset.UtcNow;
+        var (oldTaskId, _) = await SeedClaimTaskAsync(
+            normalContext,
+            ClaimTaskStatuses.Published,
+            now.AddMinutes(-10),
+            [ClaimRoleKeys.Timing]);
+        var (newTaskId, _) = await SeedClaimTaskAsync(
+            normalContext,
+            ClaimTaskStatuses.Published,
+            now.AddMinutes(10),
+            [ClaimRoleKeys.Timing]);
+        var (middleTaskId, _) = await SeedClaimTaskAsync(
+            normalContext,
+            ClaimTaskStatuses.Published,
+            now,
+            [ClaimRoleKeys.Timing]);
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        using var response = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?page=1&page_size=20",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var document = await ReadJsonAsync(response);
+        Assert.Equal(
+            [newTaskId, middleTaskId, oldTaskId],
+            document.RootElement.GetProperty("items")
+                .EnumerateArray()
+                .Select(item => item.GetProperty("task_id").GetInt64())
+                .ToArray());
     }
 
     /// <summary>
@@ -666,6 +711,75 @@ public sealed class ClaimingIntegrationTests
             role.TenantId == normalContext.TenantId
             && role.TaskId == demoTask.Id);
         Assert.Equal(5, roleCount);
+    }
+
+    /// <summary>
+    /// Verifies Demo reads keep one future rolling task available while retaining unexpired open Demo tasks.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceDemoProvisioning_CreatesNextRollingDemoWhenCurrentDemoIsOpen()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var openDemoTaskId = await SeedDemoTaskAsync(
+            normalContext.TenantId,
+            DateTimeOffset.UtcNow.AddMinutes(-4));
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        var beforeRead = DateTimeOffset.UtcNow;
+        using var response = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?include_demo=true",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var dbContext = fixture.CreateDbContext();
+        var activeDemoTasks = await dbContext.ClaimTasks
+            .Where(task =>
+                task.TenantId == normalContext.TenantId
+                && task.IsDemo
+                && task.DeletedAt == null)
+            .OrderBy(task => task.UnlockAt)
+            .ToArrayAsync();
+        Assert.Equal(2, activeDemoTasks.Length);
+        Assert.Contains(activeDemoTasks, task => task.Id == openDemoTaskId);
+        Assert.Contains(activeDemoTasks, task =>
+            task.UnlockAt > beforeRead
+            && task.UnlockAt <= beforeRead.Add(ClaimDemoMaintenance.RollInterval).AddSeconds(1));
+    }
+
+    /// <summary>
+    /// Verifies Demo reads hide tasks that have been open for five minutes and replace them with a fresh rolling task.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceDemoProvisioning_SoftDeletesExpiredDemoTasks()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var expiredDemoTaskId = await SeedDemoTaskAsync(
+            normalContext.TenantId,
+            DateTimeOffset.UtcNow.Subtract(ClaimDemoMaintenance.RetentionAfterUnlock).AddSeconds(-10));
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        using var response = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/tasks?include_demo=true",
+            SekaiInternalAuthDefaults.ClaimTasksReadScope,
+            normalContext);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var dbContext = fixture.CreateDbContext();
+        var expiredDemoTask = await dbContext.ClaimTasks.SingleAsync(task => task.Id == expiredDemoTaskId);
+        Assert.NotNull(expiredDemoTask.DeletedAt);
+        var activeDemoTasks = await dbContext.ClaimTasks
+            .Where(task =>
+                task.TenantId == normalContext.TenantId
+                && task.IsDemo
+                && task.DeletedAt == null)
+            .ToArrayAsync();
+        Assert.Single(activeDemoTasks);
+        Assert.True(activeDemoTasks[0].UnlockAt > DateTimeOffset.UtcNow.AddSeconds(-1));
     }
 
     /// <summary>
@@ -879,8 +993,32 @@ public sealed class ClaimingIntegrationTests
             DateTimeOffset.UtcNow.AddMinutes(-10),
             [ClaimRoleKeys.Proofreading]);
         var cancelledRoleId = cancelledRoleIds[ClaimRoleKeys.Proofreading];
+        var expiredDemoTaskId = await SeedDemoTaskAsync(
+            normalContext.TenantId,
+            DateTimeOffset.UtcNow.Subtract(ClaimDemoMaintenance.RetentionAfterUnlock).AddSeconds(-10));
+        long expiredDemoRoleId;
+        await using (var setupDbContext = fixture.CreateDbContext())
+        {
+            expiredDemoRoleId = await setupDbContext.ClaimTaskRoles
+                .Where(role => role.TaskId == expiredDemoTaskId)
+                .Select(role => role.Id)
+                .FirstAsync();
+        }
         await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
         using var client = claimFactory.CreateClient();
+
+        using var expiredDemoClaim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{expiredDemoTaskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token",
+                role_choices = new[] { new { task_role_id = expiredDemoRoleId, preference_order = 1 } }
+            });
+        Assert.Equal(HttpStatusCode.NotFound, expiredDemoClaim.StatusCode);
 
         using var lockedClaim = await SendClaimInternalAsync(
             client,
@@ -1332,6 +1470,54 @@ public sealed class ClaimingIntegrationTests
     {
         await using var dbContext = fixture.CreateDbContext();
         return await dbContext.ClaimTasks.CountAsync(task => task.TenantId == tenantId && task.IsDemo);
+    }
+
+    private async Task<int> CountActiveDemoTasksAsync(long tenantId)
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        return await dbContext.ClaimTasks.CountAsync(task =>
+            task.TenantId == tenantId
+            && task.IsDemo
+            && task.DeletedAt == null);
+    }
+
+    private async Task<long> SeedDemoTaskAsync(long tenantId, DateTimeOffset unlockAt)
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var task = new ClaimTask
+        {
+            TenantId = tenantId,
+            Title = "抢活 Demo 任务",
+            Description = "rolling demo test",
+            WordCount = 1200,
+            DeadlineAt = unlockAt.Add(ClaimDemoMaintenance.RetentionAfterUnlock),
+            UnlockAt = unlockAt,
+            Status = ClaimTaskStatuses.Published,
+            IsDemo = true,
+            CreatedBy = null,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        dbContext.ClaimTasks.Add(task);
+        await dbContext.SaveChangesAsync();
+
+        foreach (var role in ClaimRoleCatalog.All)
+        {
+            dbContext.ClaimTaskRoles.Add(new ClaimTaskRole
+            {
+                TenantId = tenantId,
+                TaskId = task.Id,
+                RoleKey = role.Key,
+                RoleLabel = role.Label,
+                SortOrder = role.SortOrder,
+                CreatedAt = now,
+                UpdatedAt = now
+            });
+        }
+
+        await dbContext.SaveChangesAsync();
+        return task.Id;
     }
 
     private async Task<(long TaskId, long AssignmentId)> SeedClaimAssignmentAsync(UserContext userContext)

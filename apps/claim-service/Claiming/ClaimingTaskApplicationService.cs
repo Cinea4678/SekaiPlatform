@@ -30,7 +30,7 @@ internal sealed class ClaimingTaskApplicationService(
 
         if (listQuery.IncludeDemo)
         {
-            await EnsureDemoTaskAsync(requestContext.TenantId.Value, cancellationToken);
+            await EnsureRollingDemoTaskAsync(requestContext.TenantId.Value, cancellationToken);
         }
 
         var taskQuery = dbContext.ClaimTasks
@@ -62,8 +62,8 @@ internal sealed class ClaimingTaskApplicationService(
 
         var total = await taskQuery.CountAsync(cancellationToken);
         var tasks = await taskQuery
-            .OrderBy(task => task.UnlockAt)
-            .ThenBy(task => task.Id)
+            .OrderByDescending(task => task.UnlockAt)
+            .ThenByDescending(task => task.Id)
             .Skip(listQuery.Pagination.Offset)
             .Take(listQuery.Pagination.PageSize)
             .ToArrayAsync(cancellationToken);
@@ -87,6 +87,12 @@ internal sealed class ClaimingTaskApplicationService(
         {
             return Forbidden();
         }
+
+        await ClaimDemoMaintenance.SoftDeleteExpiredDemoTasksAsync(
+            dbContext,
+            DateTimeOffset.UtcNow,
+            requestContext.TenantId.Value,
+            cancellationToken);
 
         var query = dbContext.ClaimTasks
             .AsNoTracking()
@@ -505,20 +511,25 @@ internal sealed class ClaimingTaskApplicationService(
             : ClaimTaskRoleStatuses.NotOpen;
     }
 
-    private async Task EnsureDemoTaskAsync(long tenantId, CancellationToken cancellationToken)
+    private async Task EnsureRollingDemoTaskAsync(long tenantId, CancellationToken cancellationToken)
     {
         var now = DateTimeOffset.UtcNow;
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         await AcquireDemoLockAsync(tenantId, cancellationToken);
 
-        var hasDemo = await dbContext.ClaimTasks.AnyAsync(
+        await ClaimDemoMaintenance.SoftDeleteExpiredDemoTasksAsync(dbContext, now, tenantId, cancellationToken);
+
+        var nextUnlockAt = ClaimDemoMaintenance.GetNextUnlockAt(now);
+        var hasUpcomingDemo = await dbContext.ClaimTasks.AnyAsync(
             task =>
                 task.TenantId == tenantId
                 && task.IsDemo
                 && task.Status == ClaimTaskStatuses.Published
+                && task.UnlockAt > now
+                && task.UnlockAt <= now.Add(ClaimDemoMaintenance.RollInterval)
                 && task.DeletedAt == null,
             cancellationToken);
-        if (hasDemo)
+        if (hasUpcomingDemo)
         {
             await transaction.CommitAsync(cancellationToken);
             return;
@@ -528,10 +539,10 @@ internal sealed class ClaimingTaskApplicationService(
         {
             TenantId = tenantId,
             Title = "抢活 Demo 任务",
-            Description = "用于体验抢活流程的模拟任务。",
+            Description = "用于体验抢活流程的模拟任务，解锁后五分钟内可抢。",
             WordCount = 1200,
-            DeadlineAt = now.AddHours(2),
-            UnlockAt = now.AddSeconds(-5),
+            DeadlineAt = nextUnlockAt.Add(ClaimDemoMaintenance.RetentionAfterUnlock),
+            UnlockAt = nextUnlockAt,
             Status = ClaimTaskStatuses.Published,
             IsDemo = true,
             CreatedBy = null,

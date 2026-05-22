@@ -421,7 +421,7 @@ function toLocalInputValue(value: string | null) {
             <p><span class="text-muted-foreground">DDL：</span>{{ formatDateTime(task.deadlineAt) }}</p>
             <p><span class="text-muted-foreground">字数：</span>{{ task.wordCount ?? '-' }}</p>
           </div>
-          <ClaimRoleSlots :roles="task.roles" />
+          <ClaimRoleSlots :roles="task.roles" compact />
           <div class="flex flex-wrap justify-end gap-2">
             <RouterLink :to="`/claims/${task.taskId}`">
               <Button variant="outline" size="sm">

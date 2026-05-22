@@ -73,6 +73,10 @@ export function getClaimRoleStatusLabel(status: ClaimTaskRoleStatus) {
   return roleStatusLabels[status] || status
 }
 
+export function canSelectClaimRolePreference(status: ClaimTaskRoleStatus) {
+  return status === 'available' || status === 'not_open'
+}
+
 export function getClaimAttemptResultLabel(result: ClaimAttemptResult | '') {
   return result ? attemptResultLabels[result] || result : '全部结果'
 }

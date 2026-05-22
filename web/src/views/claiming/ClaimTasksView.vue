@@ -229,7 +229,7 @@ function changePage(nextPage: number) {
               </p>
             </div>
           </div>
-          <ClaimRoleSlots :roles="task.roles" />
+          <ClaimRoleSlots :roles="task.roles" compact />
           <div class="flex justify-end">
             <RouterLink :to="`/claims/${task.taskId}`">
               <Button>

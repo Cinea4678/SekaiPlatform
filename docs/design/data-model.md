@@ -296,7 +296,7 @@ FOREIGN KEY(tenant_id, created_by) REFERENCES user_tenants(tenant_id, user_id)
 
 ### 抢活任务建模约定
 
-一条 `claim_tasks` 表示一个抢活任务项目，不直接表示名额。任务下的具体抢活名额由 `claim_task_roles` 表示。普通任务和 Demo 任务都写入 `claim_tasks`；Demo 任务使用 `is_demo = true` 标识，但前端抢活记录列表不强制展示该字段。Demo 记录一期暂不清理，后续如表增长明显，再补运行期归档或清理策略。
+一条 `claim_tasks` 表示一个抢活任务项目，不直接表示名额。任务下的具体抢活名额由 `claim_task_roles` 表示。普通任务和 Demo 任务都写入 `claim_tasks`；Demo 任务使用 `is_demo = true` 标识，但前端抢活记录列表不强制展示该字段。Demo 任务按当前租户滚动维护，确保任务大厅能看到一个等待最多 1 分钟即可抢的 Demo；Demo 解锁 5 分钟后设置 `deleted_at` 软删除，保留 attempts 和 assignments 的外键历史。
 
 一期暂不提供剧情活动，只支持一种抢活任务。所有职能名额都需要通过阿里云验证码后才能进入抢活判定。
 

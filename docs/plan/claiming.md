@@ -18,7 +18,8 @@
 - API Service 记录服务端到达时间，Claim Service 持久化 attempt 后放入队列，由单线程消费者按到达序号逐个消费。
 - Demo 与普通任务共用同一套任务表、职能名额表、抢活结果表、抢活尝试表和志愿项表。
 - Demo 使用同一套阿里云拼图验证码、排队判定、结果写入和记录查询流程。
-- Demo 记录一期暂不清理，后续按表增长情况治理。
+- Demo 任务按租户每分钟滚动维护，用户打开大厅时能看到一个等待最多 1 分钟即可抢的 Demo。
+- Demo 任务解锁 5 分钟后自动软删除，保留抢活记录和审计外键历史。
 - 所有当前租户成员可以查看同租户所有任务的抢活尝试记录，包含普通任务和 Demo 任务。
 - 普通抢活记录不返回完整 IP；管理员审计记录返回完整客户端 IP。
 - 阿里云验证码一期默认中国内地 `cn`，服务端 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`。
@@ -65,10 +66,11 @@
 
 Demo 流程：
 
-- Demo 任务由系统生成或滚动维护，写入 `claim_tasks`。
+- Demo 任务由系统滚动维护，写入 `claim_tasks`。
+- 任务大厅默认勾选展示 Demo；请求 `include_demo=true` 时，后端确保当前租户存在一个晚于当前时间且不超过 1 分钟后解锁的 Demo。
+- 已解锁 Demo 保留 5 分钟，到期后由后台清理或下一次 Demo 查询设置 `deleted_at` 软删除。
 - Demo 与普通任务使用同一视觉、验证码、排队、判定和记录查询模型。
 - 页面可以把 Demo 区域标识为“模拟体验”，但抢活记录列表不需要按 Demo 严格隔离。
-- Demo 数据持续写入正式表，一期暂不清理；上线后按真实增长情况再补治理。
 
 管理员流程：
 
@@ -221,7 +223,7 @@ Demo 流程：
 - Demo 职能名额写入 `claim_task_roles`。
 - Demo 抢活写入 `claim_assignments`、`claim_attempts` 和 `claim_attempt_choices`。
 - Demo 记录进入公开抢活记录接口。
-- 一期不实现 Demo 清理任务；上线后按真实数据增长情况再补治理。
+- Claim Service 每分钟清理解锁超过 5 分钟的 Demo 任务，并通过 `deleted_at` 软删除保留审计历史。
 
 ### 5. 阿里云验证码
 
@@ -351,7 +353,7 @@ Milestone 5 先实现验证码配置读取；完整任务列表、抢活提交�
 
 - 收紧 `docs/design/claiming.md`、`docs/design/data-model.md`、`docs/design/interface.md` 和 `docs/design/security-model.md`。
 - 在 Apifox 项目 `8210187` 建立抢活接口合同。
-- 明确 Demo 一期暂不清理、验证码默认 `cn` / `captcha.cn-shanghai.aliyuncs.com`、阿里云拼图场景配置、管理员审计完整 IP 可见。
+- 明确验证码默认 `cn` / `captcha.cn-shanghai.aliyuncs.com`、阿里云拼图场景配置、管理员审计完整 IP 可见；Demo 清理口径后续调整为解锁 5 分钟后软删除。
 
 ### Milestone 2：数据和服务骨架
 
@@ -395,7 +397,7 @@ Milestone 5 先实现验证码配置读取；完整任务列表、抢活提交�
 - 本地 Docker Compose 完整联调。
 - 阿里云验证码真实环境联调。
 - 并发抢活验收。
-- Demo 数据暂不清理策略验收。
+- Demo 每分钟滚动和解锁 5 分钟后软删除策略验收。
 - 生产配置说明和部署冒烟。
 - 提供 `scripts/claiming-smoke.sh` 作为抢活专项冒烟：默认验证健康检查、验证码配置、Demo、管理员任务管理；显式 `CLAIM_SMOKE_RUN_CLAIMS=1` 时验证并发抢活、同用户多职能、公开 attempts 和管理员审计。
 
@@ -453,7 +455,7 @@ pnpm build
 
 ## 风险和待确认
 
-- Demo 写入正式表后会持续增长，一期暂不清理；上线后如果增长明显，需要补归档或清理策略。
+- Demo 写入正式表后仍会留下 attempts 和 assignments 历史；当前只软删除过期任务，后续如果历史表增长明显，需要补归档治理。
 - 单线程消费者会限制峰值吞吐，一期可接受；后续如有需要可按租户或任务分片队列。
 - 多副本部署 Claim Service 时，需要租约或 leader election 保证同一队列只有一个活跃消费者。
 - Redis 队列与 PostgreSQL 结果需要补偿策略，最终以 PostgreSQL 抢活结果为准。

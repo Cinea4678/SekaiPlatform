@@ -46,6 +46,7 @@ builder.Services.AddScoped<ClaimingTaskApplicationService>();
 builder.Services.AddScoped<ClaimingClaimApplicationService>();
 builder.Services.AddScoped<ClaimingAttemptQueryService>();
 builder.Services.AddHostedService<ClaimAttemptQueueWorker>();
+builder.Services.AddHostedService<ClaimDemoCleanupWorker>();
 
 var app = builder.Build();
 

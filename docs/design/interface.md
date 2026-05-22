@@ -226,7 +226,8 @@ GET /api/search?keyword=...&page=1&page_size=20
 - 抢活结果只约束每个 `task_role_id` 一个有效结果，不约束同一 `task_id + user_id`。
 - 任务列表和抢活结果需要展示抢到用户的昵称。
 - Demo 任务写入同一套抢活表，验证码、排队、判定、结果和记录查询体验与普通任务一致。
-- Demo 记录一期暂不清理，也不做独立隔离。
+- 前端抢活大厅默认勾选展示 Demo；`include_demo=true` 时后端确保当前租户存在一个等待最多 1 分钟即可抢的 Demo 任务。
+- Demo 任务解锁后 5 分钟自动软删除，不做独立数据隔离。
 - 抢活请求必须传入 `captcha_verify_param`，并原样从阿里云验证码客户端回调传给服务端。
 - 抢活顺序以服务端记录的请求到达顺序为准，不以阿里云验证码二次校验完成时间为准。
 - API Service 记录服务端到达时间，Claim Service 持久化 attempt 后放入队列，由单线程消费者按到达序号逐个消费。
@@ -268,6 +269,8 @@ GET /api/search?keyword=...&page=1&page_size=20
 - `role_key`：职能键。
 - `status`：任务状态。
 - `page` 和 `page_size`：分页参数。
+
+任务列表默认按 `unlock_at` 从新到旧返回；解锁时间相同的任务按 `task_id` 从大到小返回。
 
 `GET /api/claiming/tasks/{claimTaskId}` 返回单个任务详情。列表和详情中的任务对象保持同一结构：
 
