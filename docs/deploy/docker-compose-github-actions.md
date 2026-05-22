@@ -10,6 +10,8 @@
 
 服务器脚本按目标 commit 从公开 GitHub 仓库下载 `deploy/compose.server.yml`，拉取公开 GHCR 镜像，生成运行目录并重启服务。
 
+前端静态资源由独立的 `Web Deploy` workflow 发布到 nginx 静态目录，操作手册见 [`docs/deploy/frontend-github-actions.md`](frontend-github-actions.md)。
+
 ## 1. 服务器准备 Docker
 
 在服务器执行：

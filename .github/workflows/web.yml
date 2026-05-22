@@ -1,0 +1,129 @@
+name: Web Deploy
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - ".github/workflows/web.yml"
+      - "deploy/deploy-web-static"
+      - "docs/deploy/frontend-github-actions.md"
+      - "web/**"
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - ".github/workflows/web.yml"
+      - "deploy/deploy-web-static"
+      - "docs/deploy/frontend-github-actions.md"
+      - "web/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WEB_ARCHIVE_NAME: sekai-platform-web.tar.gz
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.1.1
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        working-directory: web
+        run: pnpm lint
+
+      - name: Build
+        working-directory: web
+        run: pnpm build
+
+      - name: Package web artifact
+        run: tar --no-xattrs -czf "$WEB_ARCHIVE_NAME" -C web/dist .
+
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sekai-platform-web
+          path: ${{ env.WEB_ARCHIVE_NAME }}
+          if-no-files-found: error
+
+  deploy-web:
+    runs-on: ubuntu-latest
+    needs: build-web
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    environment: production
+
+    env:
+      REMOTE_WEB_ARCHIVE: /tmp/sekai-platform-web-${{ github.sha }}.tar.gz
+      SEKAI_DEPLOY_HOST: ${{ secrets.SEKAI_DEPLOY_HOST }}
+      SEKAI_DEPLOY_PORT: ${{ vars.SEKAI_DEPLOY_PORT || '22' }}
+      SEKAI_DEPLOY_USER: ${{ vars.SEKAI_DEPLOY_USER }}
+      SEKAI_DEPLOY_SSH_KEY: ${{ secrets.SEKAI_DEPLOY_SSH_KEY }}
+      SEKAI_DEPLOY_KNOWN_HOSTS: ${{ secrets.SEKAI_DEPLOY_KNOWN_HOSTS }}
+      SEKAI_WEB_DEPLOY_SCRIPT: ${{ vars.SEKAI_WEB_DEPLOY_SCRIPT || '/usr/local/bin/deploy-web-static' }}
+      SEKAI_WEB_ROOT: ${{ vars.SEKAI_WEB_ROOT || '/usr/local/nginx/html/sekai-platform' }}
+
+    steps:
+      - name: Configure SSH
+        run: |
+          test -n "$SEKAI_DEPLOY_HOST"
+          test -n "$SEKAI_DEPLOY_USER"
+          test -n "$SEKAI_DEPLOY_SSH_KEY"
+          test -n "$SEKAI_DEPLOY_KNOWN_HOSTS"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SEKAI_DEPLOY_SSH_KEY" > ~/.ssh/sekai_deploy
+          chmod 600 ~/.ssh/sekai_deploy
+          printf '%s\n' "$SEKAI_DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Download web artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sekai-platform-web
+
+      - name: Upload web artifact
+        run: |
+          scp -i ~/.ssh/sekai_deploy \
+            -P "$SEKAI_DEPLOY_PORT" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            "$WEB_ARCHIVE_NAME" \
+            "$SEKAI_DEPLOY_USER@$SEKAI_DEPLOY_HOST:$REMOTE_WEB_ARCHIVE"
+
+      - name: Publish web artifact
+        run: |
+          ssh -i ~/.ssh/sekai_deploy \
+            -p "$SEKAI_DEPLOY_PORT" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            "$SEKAI_DEPLOY_USER@$SEKAI_DEPLOY_HOST" \
+            "$SEKAI_WEB_DEPLOY_SCRIPT --artifact '$REMOTE_WEB_ARCHIVE' --web-root '$SEKAI_WEB_ROOT'"
+
+      - name: Remove remote artifact
+        if: always()
+        run: |
+          ssh -i ~/.ssh/sekai_deploy \
+            -p "$SEKAI_DEPLOY_PORT" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            "$SEKAI_DEPLOY_USER@$SEKAI_DEPLOY_HOST" \
+            "rm -f '$REMOTE_WEB_ARCHIVE'" || true

@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+WEB_ROOT="${WEB_ROOT:-/usr/local/nginx/html/sekai-platform}"
+ARTIFACT="${ARTIFACT:-}"
+KEEP_RELEASES="${KEEP_RELEASES:-5}"
+DRY_RUN=0
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  deploy-web-static --artifact /path/to/web.tar.gz [--web-root /path/to/static/root]
+
+Options:
+  --artifact VALUE       Tar.gz archive containing the built frontend files.
+  --web-root VALUE       Static web root served by nginx. Default: /usr/local/nginx/html/sekai-platform.
+  --keep-releases VALUE  Number of release directories to keep. Default: 5.
+  --dry-run              Validate and unpack the artifact without switching the live web root.
+  -h, --help             Show this help.
+USAGE
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --artifact)
+      ARTIFACT="${2:-}"
+      shift 2
+      ;;
+    --web-root)
+      WEB_ROOT="${2:-}"
+      shift 2
+      ;;
+    --keep-releases)
+      KEEP_RELEASES="${2:-}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+require_command() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    printf 'Required command not found: %s\n' "$1" >&2
+    exit 1
+  fi
+}
+
+require_value() {
+  local name="$1"
+  local value="$2"
+  if [[ -z "$value" ]]; then
+    printf '%s is required.\n' "$name" >&2
+    exit 1
+  fi
+}
+
+require_command date
+require_command find
+require_command grep
+require_command ln
+require_command readlink
+require_command tar
+
+require_value ARTIFACT "$ARTIFACT"
+require_value WEB_ROOT "$WEB_ROOT"
+require_value KEEP_RELEASES "$KEEP_RELEASES"
+
+if [[ ! "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || [[ "$KEEP_RELEASES" -lt 1 ]]; then
+  printf 'KEEP_RELEASES must be a positive integer.\n' >&2
+  exit 1
+fi
+
+if [[ ! -f "$ARTIFACT" ]]; then
+  printf 'Artifact not found: %s\n' "$ARTIFACT" >&2
+  exit 1
+fi
+
+if tar -tzf "$ARTIFACT" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  printf 'Artifact contains unsafe paths.\n' >&2
+  exit 1
+fi
+
+umask 022
+web_parent="$(dirname "$WEB_ROOT")"
+web_name="$(basename "$WEB_ROOT")"
+releases_dir="$web_parent/${web_name}-releases"
+backups_dir="$web_parent/${web_name}-backups"
+lock_dir="$web_parent/${web_name}.deploy.lock"
+release_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+tmp_release="$releases_dir/.tmp-$release_id"
+release_dir="$releases_dir/$release_id"
+tmp_link="$web_parent/.${web_name}.next-$release_id"
+
+mkdir -p "$web_parent"
+if ! mkdir "$lock_dir" 2>/dev/null; then
+  printf 'Another web deployment is already running.\n' >&2
+  exit 1
+fi
+
+cleanup() {
+  rm -rf "$tmp_release"
+  rm -f "$tmp_link"
+  rmdir "$lock_dir" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+mkdir -p "$releases_dir" "$backups_dir"
+mkdir "$tmp_release"
+tar -xzf "$ARTIFACT" -C "$tmp_release"
+
+if [[ ! -f "$tmp_release/index.html" ]]; then
+  printf 'Artifact must contain index.html at its root.\n' >&2
+  exit 1
+fi
+
+chmod -R a+rX "$tmp_release"
+mv "$tmp_release" "$release_dir"
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  rm -rf "$release_dir"
+  printf 'Dry run completed. web_root=%s artifact=%s\n' "$WEB_ROOT" "$ARTIFACT"
+  exit 0
+fi
+
+ln -s "$release_dir" "$tmp_link"
+
+if [[ -L "$WEB_ROOT" ]]; then
+  mv -Tf "$tmp_link" "$WEB_ROOT"
+elif [[ -e "$WEB_ROOT" ]]; then
+  backup_dir="$backups_dir/$release_id"
+  mv "$WEB_ROOT" "$backup_dir"
+  mv -T "$tmp_link" "$WEB_ROOT"
+  printf 'Previous web root moved to %s\n' "$backup_dir"
+else
+  mv -T "$tmp_link" "$WEB_ROOT"
+fi
+
+current_target="$(readlink -f "$WEB_ROOT")"
+mapfile -t old_releases < <(find "$releases_dir" -mindepth 1 -maxdepth 1 -type d | sort)
+old_count="${#old_releases[@]}"
+if (( old_count > KEEP_RELEASES )); then
+  remove_count=$((old_count - KEEP_RELEASES))
+  for ((i = 0; i < remove_count; i += 1)); do
+    if [[ "$(readlink -f "${old_releases[$i]}")" == "$current_target" ]]; then
+      continue
+    fi
+    rm -rf "${old_releases[$i]}"
+  done
+fi
+
+printf 'Web deployment completed. web_root=%s release=%s\n' "$WEB_ROOT" "$release_dir"
