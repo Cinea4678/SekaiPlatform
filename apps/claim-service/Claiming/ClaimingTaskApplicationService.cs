@@ -177,6 +177,13 @@ internal sealed class ClaimingTaskApplicationService(
             return BadRequest(validationError);
         }
 
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await ClaimingAdvisoryLocks.AcquireTaskLockAsync(
+            dbContext,
+            requestContext.TenantId.Value,
+            claimTaskId,
+            cancellationToken);
+
         var task = await FindAdminTaskAsync(claimTaskId, requestContext.TenantId.Value, cancellationToken);
         if (task is null)
         {
@@ -227,6 +234,7 @@ internal sealed class ClaimingTaskApplicationService(
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         var items = await BuildTaskResponsesAsync([task], cancellationToken);
         return Results.Json(items.Single());
     }
@@ -242,6 +250,13 @@ internal sealed class ClaimingTaskApplicationService(
         {
             return Forbidden();
         }
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await ClaimingAdvisoryLocks.AcquireTaskLockAsync(
+            dbContext,
+            requestContext.TenantId.Value,
+            claimTaskId,
+            cancellationToken);
 
         var task = await FindAdminTaskAsync(claimTaskId, requestContext.TenantId.Value, cancellationToken);
         if (task is null)
@@ -262,6 +277,7 @@ internal sealed class ClaimingTaskApplicationService(
         task.Status = ClaimTaskStatuses.Published;
         task.UpdatedAt = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         var items = await BuildTaskResponsesAsync([task], cancellationToken);
         return Results.Json(items.Single());
@@ -278,6 +294,13 @@ internal sealed class ClaimingTaskApplicationService(
         {
             return Forbidden();
         }
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await ClaimingAdvisoryLocks.AcquireTaskLockAsync(
+            dbContext,
+            requestContext.TenantId.Value,
+            claimTaskId,
+            cancellationToken);
 
         var task = await FindAdminTaskAsync(claimTaskId, requestContext.TenantId.Value, cancellationToken);
         if (task is null)
@@ -298,6 +321,7 @@ internal sealed class ClaimingTaskApplicationService(
         task.Status = ClaimTaskStatuses.Cancelled;
         task.UpdatedAt = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         var items = await BuildTaskResponsesAsync([task], cancellationToken);
         return Results.Json(items.Single());

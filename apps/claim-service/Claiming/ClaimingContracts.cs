@@ -262,6 +262,55 @@ internal sealed class ClaimTaskUpdateRequest
 }
 
 /// <summary>
+/// Request used by a tenant member to claim one role slot by preference order.
+/// </summary>
+internal sealed record ClaimSubmitRequest(
+    [property: JsonPropertyName("captcha_verify_param")] string? CaptchaVerifyParam,
+    [property: JsonPropertyName("role_choices")] IReadOnlyList<ClaimSubmitRoleChoiceRequest>? RoleChoices,
+    [property: JsonPropertyName("client_time_offset_ms")] long? ClientTimeOffsetMs)
+{
+    private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>
+    /// Reads a claim submission request body and returns null when JSON parsing fails.
+    /// </summary>
+    public static async Task<ClaimSubmitRequest?> ReadAsync(
+        Stream body,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<ClaimSubmitRequest>(
+                body,
+                SerializerOptions,
+                cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>
+/// Request item describing one role slot preference in a claim submission.
+/// </summary>
+internal sealed record ClaimSubmitRoleChoiceRequest(
+    [property: JsonPropertyName("task_role_id")] long TaskRoleId,
+    [property: JsonPropertyName("preference_order")] int PreferenceOrder);
+
+/// <summary>
+/// Response returned by the claim submission endpoint after queue decision or timeout.
+/// </summary>
+internal sealed record ClaimSubmitResponse(
+    [property: JsonPropertyName("result")] string Result,
+    [property: JsonPropertyName("task_id")] long TaskId,
+    [property: JsonPropertyName("attempt_id")] long AttemptId,
+    [property: JsonPropertyName("assigned_task_role_id")] long? AssignedTaskRoleId,
+    [property: JsonPropertyName("assignment_id")] long? AssignmentId,
+    [property: JsonPropertyName("server_time")] DateTimeOffset ServerTime);
+
+/// <summary>
 /// Paginated response for claiming task list queries.
 /// </summary>
 internal sealed record ClaimTaskListResponse(
@@ -367,3 +416,68 @@ internal sealed record ClaimCaptchaConfigResponse(
     [property: JsonPropertyName("scene_id")] string SceneId,
     [property: JsonPropertyName("script_url")] string ScriptUrl,
     [property: JsonPropertyName("mode")] string Mode);
+
+/// <summary>
+/// Paginated response for public or administrator claim attempt reads.
+/// </summary>
+internal sealed record ClaimAttemptListResponse<TItem>(
+    [property: JsonPropertyName("items")] IReadOnlyList<TItem> Items,
+    [property: JsonPropertyName("total")] int Total,
+    [property: JsonPropertyName("page")] int Page,
+    [property: JsonPropertyName("page_size")] int PageSize);
+
+/// <summary>
+/// Public response describing one submitted claim attempt for tenant-wide replay.
+/// </summary>
+internal sealed record ClaimAttemptResponse(
+    [property: JsonPropertyName("attempt_id")] long AttemptId,
+    [property: JsonPropertyName("task_id")] long TaskId,
+    [property: JsonPropertyName("task_title")] string TaskTitle,
+    [property: JsonPropertyName("user")] ClaimAttemptUserResponse User,
+    [property: JsonPropertyName("arrival_sequence")] long ArrivalSequence,
+    [property: JsonPropertyName("received_at")] DateTimeOffset ReceivedAt,
+    [property: JsonPropertyName("decided_at")] DateTimeOffset? DecidedAt,
+    [property: JsonPropertyName("result")] string Result,
+    [property: JsonPropertyName("assigned_task_role_id")] long? AssignedTaskRoleId,
+    [property: JsonPropertyName("assigned_role_label")] string? AssignedRoleLabel,
+    [property: JsonPropertyName("role_choices")] IReadOnlyList<ClaimAttemptChoiceResponse> RoleChoices);
+
+/// <summary>
+/// Administrator response with audit-only fields appended to the public attempt replay shape.
+/// </summary>
+internal sealed record ClaimAttemptAuditResponse(
+    [property: JsonPropertyName("attempt_id")] long AttemptId,
+    [property: JsonPropertyName("task_id")] long TaskId,
+    [property: JsonPropertyName("task_title")] string TaskTitle,
+    [property: JsonPropertyName("user")] ClaimAttemptUserResponse User,
+    [property: JsonPropertyName("arrival_sequence")] long ArrivalSequence,
+    [property: JsonPropertyName("received_at")] DateTimeOffset ReceivedAt,
+    [property: JsonPropertyName("decided_at")] DateTimeOffset? DecidedAt,
+    [property: JsonPropertyName("result")] string Result,
+    [property: JsonPropertyName("assigned_task_role_id")] long? AssignedTaskRoleId,
+    [property: JsonPropertyName("assigned_role_label")] string? AssignedRoleLabel,
+    [property: JsonPropertyName("role_choices")] IReadOnlyList<ClaimAttemptChoiceResponse> RoleChoices,
+    [property: JsonPropertyName("client_ip")] string? ClientIp,
+    [property: JsonPropertyName("trace_id")] string? TraceId,
+    [property: JsonPropertyName("captcha_request_id")] string? CaptchaRequestId,
+    [property: JsonPropertyName("captcha_code")] string? CaptchaCode,
+    [property: JsonPropertyName("captcha_verify_code")] string? CaptchaVerifyCode,
+    [property: JsonPropertyName("captcha_certify_id")] string? CaptchaCertifyId,
+    [property: JsonPropertyName("diagnostic_summary")] string? DiagnosticSummary);
+
+/// <summary>
+/// Public user summary embedded in claim attempt responses.
+/// </summary>
+internal sealed record ClaimAttemptUserResponse(
+    [property: JsonPropertyName("user_id")] long UserId,
+    [property: JsonPropertyName("nickname")] string Nickname);
+
+/// <summary>
+/// Response item describing one role preference and the decision made for it.
+/// </summary>
+internal sealed record ClaimAttemptChoiceResponse(
+    [property: JsonPropertyName("task_role_id")] long TaskRoleId,
+    [property: JsonPropertyName("role_key")] string RoleKey,
+    [property: JsonPropertyName("role_label")] string RoleLabel,
+    [property: JsonPropertyName("preference_order")] int PreferenceOrder,
+    [property: JsonPropertyName("result")] string Result);

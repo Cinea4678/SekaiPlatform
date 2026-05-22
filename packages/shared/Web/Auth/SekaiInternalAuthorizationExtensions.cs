@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -36,12 +37,16 @@ public static class SekaiInternalAuthorizationExtensions
 
             if (requireSubject)
             {
-                policy.RequireClaim(SekaiInternalAuthDefaults.SubjectUserIdClaimType);
+                policy.RequireAssertion(context => HasNumericClaim(
+                    context.User,
+                    SekaiInternalAuthDefaults.SubjectUserIdClaimType));
             }
 
             if (requireTenant)
             {
-                policy.RequireClaim(SekaiAuthDefaults.TenantIdClaimType);
+                policy.RequireAssertion(context => HasNumericClaim(
+                    context.User,
+                    SekaiAuthDefaults.TenantIdClaimType));
             }
         });
     }
@@ -58,5 +63,11 @@ public static class SekaiInternalAuthorizationExtensions
     {
         var actor = user.FindClaimValue(SekaiInternalAuthDefaults.ActorClaimType);
         return actor is not null && allowedActors.Contains(actor, StringComparer.Ordinal);
+    }
+
+    private static bool HasNumericClaim(ClaimsPrincipal user, string claimType)
+    {
+        var value = user.FindClaimValue(claimType);
+        return long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out _);
     }
 }

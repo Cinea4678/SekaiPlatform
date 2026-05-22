@@ -16,6 +16,11 @@ internal sealed class ClaimCaptchaOptions
     public string Provider { get; set; } = "aliyun";
 
     /// <summary>
+    /// Gets or sets the server-side verifier implementation. Milestone 4 uses <c>m4-stub</c>.
+    /// </summary>
+    public string VerifierProvider { get; set; } = "m4-stub";
+
+    /// <summary>
     /// Gets or sets the Aliyun captcha region exposed to the frontend.
     /// </summary>
     public string Region { get; set; } = "cn";

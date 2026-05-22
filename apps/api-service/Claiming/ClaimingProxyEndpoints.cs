@@ -220,6 +220,11 @@ internal static class ClaimingProxyEndpoints
             SetHeader(request.Headers, SekaiHeaders.ClientIp, clientIp);
         }
 
+        SetHeader(
+            request.Headers,
+            SekaiHeaders.ClaimReceivedAt,
+            DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+
         request.Headers.Authorization = new AuthenticationHeaderValue(
             "Bearer",
             internalTokenIssuer.Issue(

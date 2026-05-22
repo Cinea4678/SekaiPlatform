@@ -250,7 +250,7 @@ namespace SekaiPlatform.Database.Migrations
 
                     b.ToTable("claim_attempt_choices", null, t =>
                         {
-                            t.HasCheckConstraint("CK_claim_attempt_choices_result", "result IN ('pending', 'assigned', 'already_claimed', 'skipped_after_assignment', 'invalid_choice')");
+                            t.HasCheckConstraint("CK_claim_attempt_choices_result", "result IN ('pending', 'assigned', 'already_claimed', 'skipped_after_assignment', 'not_evaluated', 'invalid_choice')");
                         });
                 });
 

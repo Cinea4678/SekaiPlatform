@@ -14,8 +14,8 @@
 - 用户一次抢活可以勾选多个职能，并设置志愿顺序。
 - 一次抢活提交最多命中一个职能名额；第一志愿不可用时按顺序尝试后续志愿。
 - 同一用户抢到一个职能后，允许继续抢同一任务下其他剩余职能。
-- 抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。
-- 后端把到达的抢活请求放入队列，由单线程消费者按到达序号逐个消费。
+- 抢活顺序以服务端记录的请求到达顺序为准，不以阿里云验证码二次校验完成时间为准。
+- API Service 记录服务端到达时间，Claim Service 持久化 attempt 后放入队列，由单线程消费者按到达序号逐个消费。
 - Demo 与普通任务共用同一套任务表、职能名额表、抢活结果表、抢活尝试表和志愿项表。
 - Demo 使用同一套阿里云拼图验证码、排队判定、结果写入和记录查询流程。
 - Demo 记录一期暂不清理，后续按表增长情况治理。
@@ -236,8 +236,8 @@ Demo 流程：
 ### 6. 抢活队列
 
 - 使用 Redis Stream 或 List 承载抢活队列。
-- API Service 收到抢活请求后先固定 `received_at` 和 `arrival_sequence`。
-- 队列项包含任务 ID、用户 ID、租户 ID、志愿列表、验证码参数、到达时间和 trace ID。
+- API Service 收到抢活请求后先固定 `received_at`，Claim Service 在任务级事务锁内分配 `arrival_sequence`。
+- 队列项包含 attempt ID 和瞬时验证码参数；验证码原始参数只允许短期存在于队列 envelope，不写入 PostgreSQL、日志或任何查询响应。
 - Claim Service 使用单线程消费者按 `arrival_sequence` 逐个消费。
 - 消费者先做任务状态、租户成员、解锁时间和志愿合法性校验。
 - 消费者再调用阿里云做验证码二次校验。
@@ -356,11 +356,13 @@ Demo 流程：
 
 ### Milestone 4：抢活核心链路
 
-- 实现抢活请求入队。
-- 实现单线程消费者。
-- 实现多志愿判定。
+- 使用 Redis List 实现抢活请求入队，HTTP 请求等待本次消费完成，超时返回 `202 pending`。
+- 实现单线程消费者和启动恢复，重复队列项按数据库 `pending` 状态幂等跳过。
+- 实现多志愿判定，同一用户可分多次抢同任务剩余职能。
 - 实现 PostgreSQL 唯一结果兜底。
 - 实现公开抢活记录和管理员审计日志。
+- 增加 `not_evaluated` 志愿项结果，用于任务级失败。
+- 验证码暂使用 Milestone 4 stub，`Captcha:VerifierProvider = m4-stub`；请求必须携带非空 `captcha_verify_param`，队列 envelope 会把该参数传给 verifier 并写入明确 stub 审计字段；真实阿里云 SDK 留到 Milestone 5。
 
 ### Milestone 5：验证码
 

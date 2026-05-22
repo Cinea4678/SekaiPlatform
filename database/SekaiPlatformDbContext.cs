@@ -610,7 +610,7 @@ public sealed class SekaiPlatformDbContext(DbContextOptions<SekaiPlatformDbConte
             {
                 table.HasCheckConstraint(
                     "CK_claim_attempt_choices_result",
-                    "result IN ('pending', 'assigned', 'already_claimed', 'skipped_after_assignment', 'invalid_choice')");
+                    "result IN ('pending', 'assigned', 'already_claimed', 'skipped_after_assignment', 'not_evaluated', 'invalid_choice')");
             });
             entity.HasKey(choice => choice.Id);
             entity.Property(choice => choice.Id).HasColumnName("id");

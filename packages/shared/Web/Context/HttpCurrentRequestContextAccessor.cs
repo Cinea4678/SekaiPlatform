@@ -50,8 +50,13 @@ public sealed class HttpCurrentRequestContextAccessor(IHttpContextAccessor httpC
     /// </summary>
     private static long? GetUserId(HttpContext? httpContext)
     {
-        return GetLongClaim(httpContext?.User, SekaiAuthDefaults.UserIdClaimType)
-            ?? GetLongClaim(httpContext?.User, SekaiInternalAuthDefaults.SubjectUserIdClaimType)
+        var user = httpContext?.User;
+        if (user?.FindFirstValue(SekaiInternalAuthDefaults.ActorClaimType) is not null)
+        {
+            return GetLongClaim(user, SekaiInternalAuthDefaults.SubjectUserIdClaimType);
+        }
+
+        return GetLongClaim(user, SekaiAuthDefaults.UserIdClaimType)
             ?? GetLongClaim(httpContext?.User, ClaimTypes.NameIdentifier)
             ?? GetLongClaim(httpContext?.User, "sub");
     }

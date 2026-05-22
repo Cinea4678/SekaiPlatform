@@ -1162,6 +1162,11 @@ public static class ClaimAttemptChoiceResults
     public const string SkippedAfterAssignment = "skipped_after_assignment";
 
     /// <summary>
+    /// The attempt failed before individual preferences could be evaluated.
+    /// </summary>
+    public const string NotEvaluated = "not_evaluated";
+
+    /// <summary>
     /// The choice did not reference a valid role slot for the attempt.
     /// </summary>
     public const string InvalidChoice = "invalid_choice";

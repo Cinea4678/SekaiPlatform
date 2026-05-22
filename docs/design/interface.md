@@ -228,8 +228,8 @@ GET /api/search?keyword=...&page=1&page_size=20
 - Demo 任务写入同一套抢活表，验证码、排队、判定、结果和记录查询体验与普通任务一致。
 - Demo 记录一期暂不清理，也不做独立隔离。
 - 抢活请求必须传入 `captcha_verify_param`，并原样从阿里云验证码客户端回调传给服务端。
-- 抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。
-- 后端把到达的抢活请求放入队列，由单线程消费者按到达序号逐个消费。
+- 抢活顺序以服务端记录的请求到达顺序为准，不以阿里云验证码二次校验完成时间为准。
+- API Service 记录服务端到达时间，Claim Service 持久化 attempt 后放入队列，由单线程消费者按到达序号逐个消费。
 
 ### 验证码配置
 
@@ -246,7 +246,7 @@ GET /api/search?keyword=...&page=1&page_size=20
 }
 ```
 
-一期默认 `region = "cn"`，服务端验签 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`，部署环境可以覆盖。验证码场景在阿里云控制台配置为拼图验证；服务端调用 `VerifyIntelligentCaptcha` 时传入 `CaptchaVerifyParam`，并传入服务端配置的 `SceneId`。
+一期默认 `region = "cn"`，服务端验签 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`，部署环境可以覆盖。验证码场景在阿里云控制台配置为拼图验证；服务端调用 `VerifyIntelligentCaptcha` 时传入 `CaptchaVerifyParam`，并传入服务端配置的 `SceneId`。Milestone 4 的 `Captcha:VerifierProvider` 为 `m4-stub`，真实阿里云 verifier 在 Milestone 5 接入。
 
 ### 服务端时间
 
@@ -355,6 +355,8 @@ GET /api/search?keyword=...&page=1&page_size=20
 
 接口在抢活请求成功入队并完成消费后返回 `200`。如果服务端等待队列消费超时，可返回 `202` 和 `result = "pending"`，前端后续通过任务列表和抢活记录查询兜底。
 
+Milestone 4 后端暂使用验证码 stub：请求仍必须传入非空 `captcha_verify_param`，该参数只短期存在于队列 envelope 并传给 verifier，不写入数据库或任何查询响应；审计字段会显示 `M4_STUB_ACCEPTED`。真实阿里云二次验签在 Milestone 5 接入。
+
 ### 我的抢活结果
 
 `GET /api/claiming/my-assignments` 返回当前用户已抢到的任务和职能，包含普通任务和 Demo 任务。
@@ -417,6 +419,8 @@ GET /api/search?keyword=...&page=1&page_size=20
   ]
 }
 ```
+
+`role_choices[].result` 取值为 `pending`、`assigned`、`already_claimed`、`skipped_after_assignment`、`not_evaluated` 或 `invalid_choice`。`not_evaluated` 表示本次尝试因任务未解锁、任务取消、权限失效或验证码失败等任务级原因，没有进入逐个志愿判定。
 
 `GET /api/claiming/admin/attempts` 只允许当前租户 `admin` 和 `super_admin` 调用，在公开字段基础上额外返回：
 

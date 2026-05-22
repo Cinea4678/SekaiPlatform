@@ -18,6 +18,17 @@ internal static class ClaimingQueryReader
         ClaimTaskStatuses.Published,
         ClaimTaskStatuses.Cancelled
     ];
+    private static readonly string[] AllowedAttemptResults =
+    [
+        ClaimAttemptResults.Pending,
+        ClaimAttemptResults.Succeeded,
+        ClaimAttemptResults.NoAvailableRole,
+        ClaimAttemptResults.NotUnlocked,
+        ClaimAttemptResults.CaptchaFailed,
+        ClaimAttemptResults.Cancelled,
+        ClaimAttemptResults.Forbidden,
+        ClaimAttemptResults.InvalidRequest
+    ];
 
     /// <summary>
     /// Reads a claiming task list query from the current request.
@@ -71,6 +82,40 @@ internal static class ClaimingQueryReader
         return true;
     }
 
+    /// <summary>
+    /// Reads a tenant-wide claim attempt list query from the current request.
+    /// </summary>
+    public static bool TryReadAttemptListQuery(
+        HttpContext httpContext,
+        out ClaimAttemptListQuery query,
+        out string error)
+    {
+        query = ClaimAttemptListQuery.Empty;
+        error = string.Empty;
+        if (!TryReadPagination(httpContext, out var pagination))
+        {
+            error = "分页参数无效。";
+            return false;
+        }
+
+        if (!TryReadOptionalPositiveLong(httpContext, "task_id", out var taskId)
+            || !TryReadOptionalPositiveLong(httpContext, "user_id", out var userId))
+        {
+            error = "查询参数无效。";
+            return false;
+        }
+
+        var result = ReadOptionalQuery(httpContext, "result");
+        if (result is not null && !AllowedAttemptResults.Contains(result, StringComparer.Ordinal))
+        {
+            error = "抢活结果无效。";
+            return false;
+        }
+
+        query = new ClaimAttemptListQuery(taskId, userId, result, pagination);
+        return true;
+    }
+
     private static bool TryReadPagination(HttpContext httpContext, out ClaimPagination pagination)
     {
         if (!TryReadPositiveInt(httpContext, "page", DefaultPage, out var page)
@@ -118,6 +163,29 @@ internal static class ClaimingQueryReader
             && value > 0;
     }
 
+    private static bool TryReadOptionalPositiveLong(
+        HttpContext httpContext,
+        string name,
+        out long? value)
+    {
+        var raw = httpContext.Request.Query[name].ToString();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            value = null;
+            return true;
+        }
+
+        if (long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            && parsed > 0)
+        {
+            value = parsed;
+            return true;
+        }
+
+        value = null;
+        return false;
+    }
+
     private static string? ReadOptionalQuery(HttpContext httpContext, string name)
     {
         var raw = httpContext.Request.Query[name].ToString().Trim();
@@ -149,6 +217,21 @@ internal sealed record MyClaimAssignmentsQuery(ClaimPagination Pagination)
     /// Empty query used when validation fails before a real query is available.
     /// </summary>
     public static readonly MyClaimAssignmentsQuery Empty = new(ClaimPagination.Default);
+}
+
+/// <summary>
+/// Validated query parameters for tenant-wide claim attempt reads.
+/// </summary>
+internal sealed record ClaimAttemptListQuery(
+    long? TaskId,
+    long? UserId,
+    string? Result,
+    ClaimPagination Pagination)
+{
+    /// <summary>
+    /// Empty query used when validation fails before a real query is available.
+    /// </summary>
+    public static readonly ClaimAttemptListQuery Empty = new(null, null, null, ClaimPagination.Default);
 }
 
 /// <summary>

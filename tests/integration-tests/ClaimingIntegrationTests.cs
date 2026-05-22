@@ -25,7 +25,7 @@ namespace SekaiPlatform.IntegrationTests;
 /// Verifies claiming data model constraints, task read/write endpoints, and API proxy wiring.
 /// </summary>
 [Collection(IntegrationTestCollection.Name)]
-public sealed class ClaimingSkeletonTests
+public sealed class ClaimingIntegrationTests
 {
     private const string ClaimTaskRoleStatusNotOpen = "not_open";
     private const string ClaimTaskRoleStatusAssigned = "assigned";
@@ -36,7 +36,7 @@ public sealed class ClaimingSkeletonTests
     /// <summary>
     /// Creates tests backed by the shared migrated integration database.
     /// </summary>
-    public ClaimingSkeletonTests(IntegrationTestDatabaseFixture fixture)
+    public ClaimingIntegrationTests(IntegrationTestDatabaseFixture fixture)
     {
         this.fixture = fixture;
     }
@@ -164,10 +164,10 @@ public sealed class ClaimingSkeletonTests
     }
 
     /// <summary>
-    /// Verifies Claim Service internal endpoints enforce token actor/scope and preserve unfinished claim flow responses.
+    /// Verifies Claim Service internal endpoints enforce token actor/scope and validate claim submissions.
     /// </summary>
     [Fact]
-    public async Task ClaimServiceInternalEndpoints_RequireInternalTokenAndReturnSkeletonResponses()
+    public async Task ClaimServiceInternalEndpoints_RequireInternalTokenAndValidateClaimSubmissions()
     {
         var userContext = await GetNormalUserContextAsync();
         await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
@@ -187,6 +187,19 @@ public sealed class ClaimingSkeletonTests
                 userContext.TenantId));
         using var wrongScope = await client.SendAsync(wrongScopeRequest);
         Assert.Equal(HttpStatusCode.Forbidden, wrongScope.StatusCode);
+
+        using var invalidSubjectRequest = new HttpRequestMessage(HttpMethod.Get, "/internal/claiming/server-time");
+        invalidSubjectRequest.Headers.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            IntegrationTestInternalAuth.IssueWithRawDelegation(
+                SekaiInternalAuthDefaults.ApiServiceActor,
+                SekaiInternalAuthDefaults.ClaimServiceActor,
+                SekaiInternalAuthDefaults.ClaimTasksReadScope,
+                "not-a-number",
+                userContext.TenantId.ToString(),
+                userContext.UserId.ToString()));
+        using var invalidSubject = await client.SendAsync(invalidSubjectRequest);
+        Assert.Equal(HttpStatusCode.Forbidden, invalidSubject.StatusCode);
 
         using var serverTime = await SendClaimInternalAsync(
             client,
@@ -224,7 +237,7 @@ public sealed class ClaimingSkeletonTests
             SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
             userContext,
             new { });
-        Assert.Equal(HttpStatusCode.NotImplemented, claim.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, claim.StatusCode);
         await AssertStandardErrorAsync(claim);
     }
 
@@ -293,13 +306,31 @@ public sealed class ClaimingSkeletonTests
             HttpMethod.Get,
             "/api/claiming/admin/attempts?result=succeeded",
             adminLogin.Token);
-        Assert.Equal(HttpStatusCode.NotImplemented, adminAudit.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, adminAudit.StatusCode);
         Assert.Equal(
             "/internal/claiming/admin/attempts",
             claimHandler.Requests.Last().Path);
         AssertClaimToken(
             claimHandler.Requests.Last().Token,
             SekaiInternalAuthDefaults.ClaimAttemptsAuditReadScope,
+            adminLogin.UserId,
+            adminLogin.TenantId);
+
+        using var claimSubmit = await SendWithBearerAsync(
+            client,
+            HttpMethod.Post,
+            "/api/claiming/tasks/123/claim",
+            adminLogin.Token,
+            """{"captcha_verify_param":"m4-stub-token","role_choices":[{"task_role_id":456,"preference_order":1}]}""",
+            forwardedFor: "198.51.100.20");
+        Assert.Equal(HttpStatusCode.Accepted, claimSubmit.StatusCode);
+        var claimSubmitRequest = claimHandler.Requests.Last();
+        Assert.Equal("/internal/claiming/tasks/123/claim", claimSubmitRequest.Path);
+        Assert.Equal("198.51.100.20", claimSubmitRequest.ClientIp);
+        Assert.False(string.IsNullOrWhiteSpace(claimSubmitRequest.ReceivedAt));
+        AssertClaimToken(
+            claimSubmitRequest.Token,
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
             adminLogin.UserId,
             adminLogin.TenantId);
 
@@ -313,7 +344,7 @@ public sealed class ClaimingSkeletonTests
             "/api/claiming/server-time",
             noTenantLogin.Token);
         Assert.Equal(HttpStatusCode.Forbidden, noTenant.StatusCode);
-        Assert.Equal(3, claimHandler.Requests.Count);
+        Assert.Equal(4, claimHandler.Requests.Count);
     }
 
     /// <summary>
@@ -446,13 +477,13 @@ public sealed class ClaimingSkeletonTests
             Assert.Equal(ClaimTaskRoleStatusNotOpen, role.GetProperty("status").GetString());
         });
 
-        using var normalPublishedList = await SendClaimInternalAsync(
+        using var normalPublishedDetail = await SendClaimInternalAsync(
             client,
-            "/internal/claiming/tasks",
+            $"/internal/claiming/tasks/{taskId}",
             SekaiInternalAuthDefaults.ClaimTasksReadScope,
             normalContext);
-        Assert.Equal(HttpStatusCode.OK, normalPublishedList.StatusCode);
-        AssertTaskListContains(await ReadJsonAsync(normalPublishedList), taskId);
+        Assert.Equal(HttpStatusCode.OK, normalPublishedDetail.StatusCode);
+        Assert.Equal(taskId, (await ReadJsonAsync(normalPublishedDetail)).RootElement.GetProperty("task_id").GetInt64());
 
         using var patchPublished = await SendClaimInternalAsync(
             client,
@@ -677,6 +708,273 @@ public sealed class ClaimingSkeletonTests
     }
 
     /// <summary>
+    /// Verifies queued claim submissions assign the first available preference and allow the same user to claim another role later.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_AssignsPreferencesAndAllowsMultipleRolesPerTask()
+    {
+        var (normalContext, adminContext) = await CreateIsolatedTenantContextsAsync();
+        var (taskId, timingRoleId, proofreadingRoleId) = await SeedUnlockedClaimTaskAsync(normalContext);
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        using var firstClaim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{taskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token",
+                role_choices = new[]
+                {
+                    new { task_role_id = timingRoleId, preference_order = 1 },
+                    new { task_role_id = proofreadingRoleId, preference_order = 2 }
+                }
+            },
+            clientIp: "203.0.113.10");
+        Assert.Equal(HttpStatusCode.OK, firstClaim.StatusCode);
+        var firstClaimJson = await ReadJsonAsync(firstClaim);
+        Assert.Equal(ClaimAttemptResults.Succeeded, firstClaimJson.RootElement.GetProperty("result").GetString());
+        Assert.Equal(timingRoleId, firstClaimJson.RootElement.GetProperty("assigned_task_role_id").GetInt64());
+
+        using var secondClaim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{taskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token-2",
+                role_choices = new[]
+                {
+                    new { task_role_id = timingRoleId, preference_order = 1 },
+                    new { task_role_id = proofreadingRoleId, preference_order = 2 }
+                }
+            },
+            clientIp: "203.0.113.11");
+        Assert.Equal(HttpStatusCode.OK, secondClaim.StatusCode);
+        var secondClaimJson = await ReadJsonAsync(secondClaim);
+        Assert.Equal(ClaimAttemptResults.Succeeded, secondClaimJson.RootElement.GetProperty("result").GetString());
+        Assert.Equal(proofreadingRoleId, secondClaimJson.RootElement.GetProperty("assigned_task_role_id").GetInt64());
+
+        await using var dbContext = fixture.CreateDbContext();
+        var activeAssignments = await dbContext.ClaimAssignments
+            .Where(assignment => assignment.TaskId == taskId && assignment.Status == ClaimAssignmentStatuses.Active)
+            .OrderBy(assignment => assignment.AssignedAt)
+            .ToArrayAsync();
+        Assert.Equal(2, activeAssignments.Length);
+        Assert.All(activeAssignments, assignment => Assert.Equal(normalContext.UserId, assignment.UserId));
+
+        using var attempts = await SendClaimInternalAsync(
+            client,
+            $"/internal/claiming/attempts?task_id={taskId}",
+            SekaiInternalAuthDefaults.ClaimAttemptsReadScope,
+            normalContext);
+        Assert.Equal(HttpStatusCode.OK, attempts.StatusCode);
+        var attemptsJson = await ReadJsonAsync(attempts);
+        Assert.Equal(2, attemptsJson.RootElement.GetProperty("total").GetInt32());
+        var publicAttempt = attemptsJson.RootElement.GetProperty("items").EnumerateArray().First();
+        Assert.False(publicAttempt.TryGetProperty("client_ip", out _));
+        Assert.False(publicAttempt.TryGetProperty("captcha_code", out _));
+
+        using var audit = await SendClaimInternalAsync(
+            client,
+            $"/internal/claiming/admin/attempts?task_id={taskId}",
+            SekaiInternalAuthDefaults.ClaimAttemptsAuditReadScope,
+            adminContext);
+        Assert.Equal(HttpStatusCode.OK, audit.StatusCode);
+        var auditJson = await ReadJsonAsync(audit);
+        var auditAttempt = auditJson.RootElement.GetProperty("items").EnumerateArray()
+            .First(item => item.GetProperty("attempt_id").GetInt64() == firstClaimJson.RootElement.GetProperty("attempt_id").GetInt64());
+        Assert.Equal("203.0.113.10", auditAttempt.GetProperty("client_ip").GetString());
+        Assert.Equal("M4_STUB_ACCEPTED", auditAttempt.GetProperty("captcha_code").GetString());
+        Assert.Contains("Milestone 4 captcha stub", auditAttempt.GetProperty("diagnostic_summary").GetString());
+    }
+
+    /// <summary>
+    /// Verifies serialized claim decisions keep only one active winner for one role under concurrent submissions.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_SerializesConcurrentClaimsForSameRole()
+    {
+        var (normalContext, adminContext) = await CreateIsolatedTenantContextsAsync();
+        var (taskId, timingRoleId, _) = await SeedUnlockedClaimTaskAsync(normalContext);
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        var responses = await Task.WhenAll(
+            SendClaimInternalAsync(
+                client,
+                HttpMethod.Post,
+                $"/internal/claiming/tasks/{taskId}/claim",
+                SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+                normalContext,
+                new
+                {
+                    captcha_verify_param = "m4-stub-token-a",
+                    role_choices = new[] { new { task_role_id = timingRoleId, preference_order = 1 } }
+                }),
+            SendClaimInternalAsync(
+                client,
+                HttpMethod.Post,
+                $"/internal/claiming/tasks/{taskId}/claim",
+                SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+                adminContext,
+                new
+                {
+                    captcha_verify_param = "m4-stub-token-b",
+                    role_choices = new[] { new { task_role_id = timingRoleId, preference_order = 1 } }
+                }));
+        try
+        {
+            Assert.All(responses, response => Assert.Equal(HttpStatusCode.OK, response.StatusCode));
+            var results = new List<string>();
+            foreach (var response in responses)
+            {
+                using var json = await ReadJsonAsync(response);
+                results.Add(json.RootElement.GetProperty("result").GetString()!);
+            }
+
+            Assert.Contains(ClaimAttemptResults.Succeeded, results);
+            Assert.Contains(ClaimAttemptResults.NoAvailableRole, results);
+        }
+        finally
+        {
+            foreach (var response in responses)
+            {
+                response.Dispose();
+            }
+        }
+
+        await using var dbContext = fixture.CreateDbContext();
+        Assert.Equal(1, await dbContext.ClaimAssignments.CountAsync(assignment =>
+            assignment.TaskRoleId == timingRoleId
+            && assignment.Status == ClaimAssignmentStatuses.Active));
+    }
+
+    /// <summary>
+    /// Verifies task-level claim failures are decided and preserve unevaluated role choices for replay.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_ReturnsTaskLevelFailuresAndValidatesRequests()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var (lockedTaskId, lockedRoleIds) = await SeedClaimTaskAsync(
+            normalContext,
+            ClaimTaskStatuses.Published,
+            DateTimeOffset.UtcNow.AddMinutes(10),
+            [ClaimRoleKeys.Timing]);
+        var lockedRoleId = lockedRoleIds[ClaimRoleKeys.Timing];
+        var (cancelledTaskId, cancelledRoleIds) = await SeedClaimTaskAsync(
+            normalContext,
+            ClaimTaskStatuses.Cancelled,
+            DateTimeOffset.UtcNow.AddMinutes(-10),
+            [ClaimRoleKeys.Proofreading]);
+        var cancelledRoleId = cancelledRoleIds[ClaimRoleKeys.Proofreading];
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        using var lockedClaim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{lockedTaskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token",
+                role_choices = new[] { new { task_role_id = lockedRoleId, preference_order = 1 } }
+            });
+        Assert.Equal(HttpStatusCode.OK, lockedClaim.StatusCode);
+        var lockedJson = await ReadJsonAsync(lockedClaim);
+        Assert.Equal(ClaimAttemptResults.NotUnlocked, lockedJson.RootElement.GetProperty("result").GetString());
+
+        using var cancelledClaim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{cancelledTaskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+                {
+                    captcha_verify_param = "m4-stub-token",
+                    role_choices = new[] { new { task_role_id = cancelledRoleId, preference_order = 1 } }
+                });
+        Assert.Equal(HttpStatusCode.OK, cancelledClaim.StatusCode);
+        var cancelledJson = await ReadJsonAsync(cancelledClaim);
+        Assert.Equal(ClaimAttemptResults.Cancelled, cancelledJson.RootElement.GetProperty("result").GetString());
+
+        using var invalidChoice = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{lockedTaskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token",
+                role_choices = new[] { new { task_role_id = cancelledRoleId, preference_order = 1 } }
+            });
+        Assert.Equal(HttpStatusCode.BadRequest, invalidChoice.StatusCode);
+
+        using var missingReceivedAt = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{lockedTaskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token",
+                role_choices = new[] { new { task_role_id = lockedRoleId, preference_order = 1 } }
+            },
+            includeReceivedAt: false);
+        Assert.Equal(HttpStatusCode.BadRequest, missingReceivedAt.StatusCode);
+
+        await using var dbContext = fixture.CreateDbContext();
+        var lockedAttemptId = lockedJson.RootElement.GetProperty("attempt_id").GetInt64();
+        var lockedChoice = await dbContext.ClaimAttemptChoices.SingleAsync(choice => choice.AttemptId == lockedAttemptId);
+        Assert.Equal(ClaimAttemptChoiceResults.NotEvaluated, lockedChoice.Result);
+    }
+
+    /// <summary>
+    /// Verifies claim unlock checks use the API arrival time rather than delayed consumer time.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_UsesReceivedAtForUnlockDecision()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var unlockAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var (taskId, roleIds) = await SeedClaimTaskAsync(
+            normalContext,
+            ClaimTaskStatuses.Published,
+            unlockAt,
+            [ClaimRoleKeys.Timing]);
+        var roleId = roleIds[ClaimRoleKeys.Timing];
+        await using var claimFactory = new ClaimServiceFactory(fixture.ConnectionString);
+        using var client = claimFactory.CreateClient();
+
+        using var claim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{taskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "m4-stub-token",
+                role_choices = new[] { new { task_role_id = roleId, preference_order = 1 } }
+            },
+            receivedAt: unlockAt.AddSeconds(-1));
+        Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+        var json = await ReadJsonAsync(claim);
+        Assert.Equal(ClaimAttemptResults.NotUnlocked, json.RootElement.GetProperty("result").GetString());
+    }
+
+    /// <summary>
     /// Verifies the aggregate internal-service health endpoint includes Claim Service.
     /// </summary>
     [Fact]
@@ -846,6 +1144,73 @@ public sealed class ClaimingSkeletonTests
         return (task.Id, assignment.Id);
     }
 
+    private async Task<(long TaskId, long TimingRoleId, long ProofreadingRoleId)> SeedUnlockedClaimTaskAsync(
+        UserContext userContext)
+    {
+        var (taskId, roleIds) = await SeedClaimTaskAsync(
+            userContext,
+            ClaimTaskStatuses.Published,
+            DateTimeOffset.UtcNow.AddMinutes(-1),
+            [ClaimRoleKeys.Timing, ClaimRoleKeys.Proofreading]);
+        return (taskId, roleIds[ClaimRoleKeys.Timing], roleIds[ClaimRoleKeys.Proofreading]);
+    }
+
+    private async Task<(long TaskId, Dictionary<string, long> RoleIds)> SeedClaimTaskAsync(
+        UserContext userContext,
+        string status,
+        DateTimeOffset unlockAt,
+        IReadOnlyList<string> roleKeys)
+    {
+        await using var dbContext = fixture.CreateDbContext();
+        var now = DateTimeOffset.UtcNow;
+        var suffix = Guid.NewGuid().ToString("N");
+        var task = new ClaimTask
+        {
+            TenantId = userContext.TenantId,
+            Title = $"抢活提交测试任务 {suffix}",
+            Description = "claim submission test",
+            WordCount = 600,
+            DeadlineAt = now.AddDays(1),
+            UnlockAt = unlockAt,
+            Status = status,
+            IsDemo = false,
+            CreatedBy = userContext.UserId,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        dbContext.ClaimTasks.Add(task);
+        await dbContext.SaveChangesAsync();
+
+        var roleIds = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var roleKey in roleKeys)
+        {
+            var roleDefinition = roleKey switch
+            {
+                ClaimRoleKeys.Timing => (Label: "时轴", SortOrder: 3),
+                ClaimRoleKeys.Proofreading => (Label: "校对", SortOrder: 2),
+                ClaimRoleKeys.TranslationApproval => (Label: "翻译（合意）", SortOrder: 1),
+                ClaimRoleKeys.TimingReview => (Label: "轴校", SortOrder: 4),
+                ClaimRoleKeys.Typesetting => (Label: "嵌字", SortOrder: 5),
+                _ => throw new InvalidOperationException($"Unknown role key {roleKey}.")
+            };
+            var role = new ClaimTaskRole
+            {
+                TenantId = userContext.TenantId,
+                TaskId = task.Id,
+                RoleKey = roleKey,
+                RoleLabel = roleDefinition.Label,
+                SortOrder = roleDefinition.SortOrder,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            dbContext.ClaimTaskRoles.Add(role);
+            await dbContext.SaveChangesAsync();
+            roleIds[roleKey] = role.Id;
+        }
+
+        return (task.Id, roleIds);
+    }
+
     private static async Task<HttpResponseMessage> SendClaimInternalAsync(
         HttpClient client,
         string path,
@@ -861,7 +1226,10 @@ public sealed class ClaimingSkeletonTests
         string path,
         string scope,
         UserContext userContext,
-        object? body = null)
+        object? body = null,
+        string? clientIp = null,
+        DateTimeOffset? receivedAt = null,
+        bool includeReceivedAt = true)
     {
         var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue(
@@ -872,6 +1240,17 @@ public sealed class ClaimingSkeletonTests
                 scope,
                 userContext.UserId,
                 userContext.TenantId));
+        if (includeReceivedAt)
+        {
+            request.Headers.TryAddWithoutValidation(
+                SekaiHeaders.ClaimReceivedAt,
+                (receivedAt ?? DateTimeOffset.UtcNow).ToString("O"));
+        }
+        if (clientIp is not null)
+        {
+            request.Headers.TryAddWithoutValidation(SekaiHeaders.ClientIp, clientIp);
+        }
+
         if (body is not null)
         {
             request.Content = JsonContent.Create(body);
@@ -1036,6 +1415,8 @@ public sealed class ClaimingSkeletonTests
                 var values = CreateConfiguration(connectionString, SekaiInternalAuthDefaults.ClaimServiceActor);
                 values["Captcha:Prefix"] = "test-captcha-prefix";
                 values["Captcha:SceneId"] = "test-captcha-scene";
+                values["ClaimQueue:Provider"] = "memory";
+                values["ClaimQueue:HttpWaitTimeoutSeconds"] = "5";
                 configuration.AddInMemoryCollection(values);
             });
         }
@@ -1107,6 +1488,9 @@ public sealed class ClaimingSkeletonTests
                 request.Headers.Authorization?.Parameter,
                 request.Headers.TryGetValues(SekaiHeaders.ClientIp, out var values)
                     ? values.Single()
+                    : null,
+                request.Headers.TryGetValues(SekaiHeaders.ClaimReceivedAt, out var receivedAtValues)
+                    ? receivedAtValues.Single()
                     : null));
 
             if (path == "/internal/claiming/server-time")
@@ -1131,10 +1515,32 @@ public sealed class ClaimingSkeletonTests
                 });
             }
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotImplemented)
+            if (path == "/internal/claiming/admin/attempts")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"items":[],"total":0,"page":1,"page_size":20}""",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+
+            if (path == "/internal/claiming/tasks/123/claim")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Accepted)
+                {
+                    Content = new StringContent(
+                        """{"result":"pending","task_id":123,"attempt_id":500,"assigned_task_role_id":null,"assignment_id":null,"server_time":"2026-05-22T12:00:01Z"}""",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)
             {
                 Content = new StringContent(
-                    """{"msg":"抢活业务接口尚未实现。","trace_id":"test-trace"}""",
+                    """{"msg":"测试 Claim Service 未覆盖该路径。","trace_id":"test-trace"}""",
                     Encoding.UTF8,
                     "application/json")
             });
@@ -1187,5 +1593,11 @@ public sealed class ClaimingSkeletonTests
 
     private sealed record LoginWithoutTenantResult(string Token);
 
-    private sealed record CapturedRequest(string Method, string Path, string Query, string? Token, string? ClientIp);
+    private sealed record CapturedRequest(
+        string Method,
+        string Path,
+        string Query,
+        string? Token,
+        string? ClientIp,
+        string? ReceivedAt);
 }

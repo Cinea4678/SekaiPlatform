@@ -1,4 +1,8 @@
+using System.Globalization;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Security.Cryptography;
+using Microsoft.IdentityModel.Tokens;
 using Microsoft.Extensions.Options;
 using SekaiPlatform.Shared.Web.Auth;
 
@@ -81,6 +85,58 @@ internal static class IntegrationTestInternalAuth
         }));
 
         return issuer.Issue(audience, scope, subjectUserId, tenantId);
+    }
+
+    /// <summary>
+    /// Issues an internal token with raw delegated claim values for negative authorization tests.
+    /// </summary>
+    public static string IssueWithRawDelegation(
+        string actor,
+        string audience,
+        string scope,
+        string? subjectUserId,
+        string? tenantId,
+        string? fallbackSubject = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var claims = new List<Claim>
+        {
+            new(SekaiInternalAuthDefaults.ActorClaimType, actor),
+            new(SekaiInternalAuthDefaults.ScopeClaimType, scope),
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
+            new(
+                JwtRegisteredClaimNames.Iat,
+                now.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
+                ClaimValueTypes.Integer64)
+        };
+
+        if (subjectUserId is not null)
+        {
+            claims.Add(new Claim(SekaiInternalAuthDefaults.SubjectUserIdClaimType, subjectUserId));
+        }
+
+        if (tenantId is not null)
+        {
+            claims.Add(new Claim(SekaiAuthDefaults.TenantIdClaimType, tenantId));
+        }
+
+        if (fallbackSubject is not null)
+        {
+            claims.Add(new Claim(JwtRegisteredClaimNames.Sub, fallbackSubject));
+            claims.Add(new Claim(ClaimTypes.NameIdentifier, fallbackSubject));
+        }
+
+        using var rsa = RSA.Create();
+        rsa.ImportPkcs8PrivateKey(Convert.FromBase64String(GetActorKey(actor).PrivateKey), out _);
+        var key = new RsaSecurityKey(rsa) { KeyId = actor };
+        var token = new JwtSecurityToken(
+            Issuer,
+            audience,
+            claims,
+            expires: now.AddMinutes(5).UtcDateTime,
+            signingCredentials: new SigningCredentials(key, SecurityAlgorithms.RsaSha256));
+        token.Header["kid"] = actor;
+        return new JwtSecurityTokenHandler().WriteToken(token);
     }
 
     private static ActorKey GetActorKey(string actor)

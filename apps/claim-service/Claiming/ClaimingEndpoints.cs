@@ -63,9 +63,28 @@ internal static class ClaimingEndpoints
             }),
             SekaiInternalAuthDefaults.ClaimTasksReadScope);
         Secure(
-            app.MapPost("/internal/claiming/tasks/{claimTaskId:long}/claim", (
+            app.MapPost("/internal/claiming/tasks/{claimTaskId:long}/claim", async Task<IResult> (
                 long claimTaskId,
-                ICurrentRequestContextAccessor contextAccessor) => NotImplemented(contextAccessor)),
+                HttpContext httpContext,
+                ClaimingClaimApplicationService claimService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                var request = await ClaimSubmitRequest.ReadAsync(httpContext.Request.Body, cancellationToken);
+                if (request is null)
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        "请求体无效。");
+                }
+
+                return await claimService.SubmitClaimAsync(
+                    claimTaskId,
+                    request,
+                    httpContext,
+                    cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimAttemptsWriteScope);
         Secure(
             app.MapGet("/internal/claiming/my-assignments", async Task<IResult> (
@@ -86,7 +105,22 @@ internal static class ClaimingEndpoints
             }),
             SekaiInternalAuthDefaults.ClaimAssignmentsReadScope);
         Secure(
-            app.MapGet("/internal/claiming/attempts", NotImplemented),
+            app.MapGet("/internal/claiming/attempts", async Task<IResult> (
+                HttpContext httpContext,
+                ClaimingAttemptQueryService attemptService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                if (!ClaimingQueryReader.TryReadAttemptListQuery(httpContext, out var query, out var error))
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        error);
+                }
+
+                return await attemptService.ListPublicAttemptsAsync(query, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimAttemptsReadScope);
         Secure(
             app.MapPost("/internal/claiming/admin/tasks", async Task<IResult> (
@@ -146,7 +180,22 @@ internal static class ClaimingEndpoints
             }),
             SekaiInternalAuthDefaults.ClaimTasksWriteScope);
         Secure(
-            app.MapGet("/internal/claiming/admin/attempts", NotImplemented),
+            app.MapGet("/internal/claiming/admin/attempts", async Task<IResult> (
+                HttpContext httpContext,
+                ClaimingAttemptQueryService attemptService,
+                ICurrentRequestContextAccessor contextAccessor,
+                CancellationToken cancellationToken) =>
+            {
+                if (!ClaimingQueryReader.TryReadAttemptListQuery(httpContext, out var query, out var error))
+                {
+                    return ClaimingEndpointResults.Error(
+                        contextAccessor,
+                        StatusCodes.Status400BadRequest,
+                        error);
+                }
+
+                return await attemptService.ListAuditAttemptsAsync(query, cancellationToken);
+            }),
             SekaiInternalAuthDefaults.ClaimAttemptsAuditReadScope);
 
         return app;
@@ -164,11 +213,4 @@ internal static class ClaimingEndpoints
             requireTenant: true);
     }
 
-    private static IResult NotImplemented(ICurrentRequestContextAccessor contextAccessor)
-    {
-        return ClaimingEndpointResults.Error(
-            contextAccessor,
-            StatusCodes.Status501NotImplemented,
-            "抢活业务接口尚未实现。");
-    }
 }

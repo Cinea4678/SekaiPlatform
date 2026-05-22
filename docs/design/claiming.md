@@ -64,7 +64,7 @@
 - 管理员配置 `unlock_at`。
 - `unlock_at` 前不可抢活。
 - `unlock_at` 到达后，状态为 `published` 且尚未被抢到的职能名额可抢活。
-- 判定使用服务器 `DateTimeOffset.UtcNow`，不接受客户端提交的时间作为依据。
+- 抢活提交是否已解锁使用 API Service 记录的服务端到达时间判定，不接受客户端提交的时间作为依据。
 
 Demo 任务：
 
@@ -82,15 +82,15 @@ Demo 任务：
 2. 用户点击抢活后唤起阿里云拼图验证码。
 3. 前端在验证码通过回调中取得 `captcha_verify_param`。
 4. 前端将 `captcha_verify_param`、任务 ID 和按顺序排列的职能志愿原样提交给后端。
-5. API Service 记录请求到达时间，分配到达序号，并把请求放入抢活队列。
-6. Claim Service 使用单线程消费者按到达序号逐个消费队列。
+5. API Service 记录请求到达时间，并转发给 Claim Service。
+6. Claim Service 落库抢活尝试、分配到达序号，并把队列项写入 Redis List。
 7. Claim Service 调用阿里云 `VerifyIntelligentCaptcha` 做服务端二次校验。
 8. 验证通过后，Claim Service 按用户志愿顺序寻找第一个仍可抢的职能名额。
 9. 找到可抢职能时写入抢活结果并返回成功；所有志愿都已被抢走时返回未抢到。
 
-抢活顺序以请求到达 API Service 的顺序为准，不以阿里云验证码二次校验完成时间为准。实现时需要先固定到达序号并入队，再执行外部验证码验签，避免外部服务耗时影响排序。
+抢活顺序以服务端记录的请求到达顺序为准，不以阿里云验证码二次校验完成时间为准。Milestone 4 中 API Service 先记录 `received_at`，Claim Service 在任务级事务锁内分配 `arrival_sequence` 并串行消费；后续多 API Service 副本若需要严格全局单调序号，可再把序号分配前移到共享原子源。
 
-队列一期采用单消费者模型：同一时间只有一个消费者执行验证码二次校验和抢活结果写入。PostgreSQL 的职能名额唯一有效抢活结果约束仍作为最终兜底，避免进程重启、重复消费或补偿场景导致同一名额重复被抢到。
+队列一期采用 Redis List 加单消费者模型：同一时间只有一个消费者执行验证码二次校验和抢活结果写入。队列项包含 attempt ID 和瞬时验证码参数；验证码原始参数只允许短期存在于队列 envelope，不写入 PostgreSQL、日志或任何查询响应。PostgreSQL 的职能名额唯一有效抢活结果约束仍作为最终兜底，避免进程重启、重复消费或补偿场景导致同一名额重复被抢到。
 
 抢活 HTTP 请求入队后等待本次队列项消费完成再返回结果，因此一期不需要 WebSocket 或结果广播。若服务端等待超时，前端以抢活接口返回和后续任务列表刷新为准。
 
@@ -118,6 +118,7 @@ Demo 任务：
 | 配置 | 说明 |
 |---|---|
 | `Captcha:Provider` | 固定为 `aliyun`。 |
+| `Captcha:VerifierProvider` | 服务端验签实现，Milestone 4 为 `m4-stub`，Milestone 5 切换到真实阿里云 verifier。 |
 | `Captcha:Region` | `cn` 或 `sgp`，一期默认 `cn`。 |
 | `Captcha:Prefix` | 客户端身份标。 |
 | `Captcha:SceneId` | 拼图验证场景 ID。 |
@@ -125,6 +126,8 @@ Demo 任务：
 | `Captcha:AccessKeyId` | RAM 用户 AccessKey ID。 |
 | `Captcha:AccessKeySecret` | RAM 用户 AccessKey Secret。 |
 | `Captcha:RequestTimeout` | 服务端验签超时。 |
+
+Milestone 4 临时口径：抢活提交仍必须携带非空 `captcha_verify_param`，Claim Service 将该参数放入瞬时队列 envelope 并传给可替换 verifier stub。服务端暂不接真实阿里云 SDK，stub 只记录 `M4_STUB_ACCEPTED` 等明确审计字段；真实二次验签在 Milestone 5 接入。
 
 ## 状态刷新
 
@@ -150,6 +153,8 @@ Demo 任务：
 - 必要的客户端环境摘要。
 
 管理员后台日志以服务端记录为准。日志中不得记录验证码原始 token、AccessKey、完整 Authorization Header 或其他敏感凭据。
+
+任务级失败没有逐项尝试职能时，`claim_attempt_choices.result` 使用 `not_evaluated`，用于区分“尚未消费的 pending”和“已判定但没有进入志愿逐项比较”的状态。
 
 ### 抢活记录查询权限
 

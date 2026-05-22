@@ -24,4 +24,9 @@ public static class SekaiHeaders
     /// Header carrying the API-normalized client IP on trusted internal calls.
     /// </summary>
     public const string ClientIp = "X-Sekai-Client-Ip";
+
+    /// <summary>
+    /// Header carrying when API Service accepted a proxied external request.
+    /// </summary>
+    public const string ClaimReceivedAt = "X-Sekai-Claim-Received-At";
 }

@@ -410,7 +410,7 @@ Table: claim_attempt_choices
 | task_id | BIGINT | No | 抢活任务 ID |
 | task_role_id | BIGINT | No | 职能名额 ID |
 | preference_order | INT | No | 志愿顺序，从 1 开始 |
-| result | VARCHAR(64) | No | 结果：pending / assigned / already_claimed / skipped_after_assignment / invalid_choice |
+| result | VARCHAR(64) | No | 结果：pending / assigned / already_claimed / skipped_after_assignment / not_evaluated / invalid_choice |
 | created_at | DATETIME | No | 创建时间 |
 
 约束：
@@ -425,4 +425,4 @@ FOREIGN KEY(task_role_id) REFERENCES claim_task_roles(id)
 
 ### 抢活志愿项建模约定
 
-`claim_attempt_choices` 记录用户一次抢活提交中的职能志愿列表。Claim Service 消费队列时按 `preference_order` 从小到大尝试，命中一个职能名额后，后续志愿标记为 `skipped_after_assignment`。
+`claim_attempt_choices` 记录用户一次抢活提交中的职能志愿列表。Claim Service 消费队列时按 `preference_order` 从小到大尝试，命中一个职能名额后，后续志愿标记为 `skipped_after_assignment`。如果任务未解锁、已取消、权限失效或验证码失败导致没有进入逐项判定，志愿项标记为 `not_evaluated`。
