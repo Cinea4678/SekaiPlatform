@@ -146,6 +146,7 @@ services:
       dockerfile: apps/claim-service/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Development
+      Urls: "http://+:8080"
       ConnectionStrings__Postgres: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-sekai_platform};Username=${POSTGRES_USER:-sekai_platform};Password=${POSTGRES_PASSWORD:-sekai_platform}"
       ConnectionStrings__Redis: "redis:6379"
       Captcha__Provider: aliyun

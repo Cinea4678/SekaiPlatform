@@ -109,6 +109,13 @@ curl http://localhost:8080/health
 SMOKE_PASSWORD=your-local-login-password scripts/deployment-smoke.sh
 ```
 
+运行抢活专项冒烟测试：
+
+```bash
+SMOKE_PASSWORD=your-local-login-password scripts/claiming-smoke.sh
+CLAIM_SMOKE_RUN_CLAIMS=1 SMOKE_PASSWORD=your-local-login-password scripts/claiming-smoke.sh
+```
+
 常用工程命令：
 
 ```bash

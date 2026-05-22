@@ -234,6 +234,43 @@ curl -fsS http://127.0.0.1:8080/health
 
 如需在本机连服务器验证，通过反向代理域名访问公开入口。
 
+部署完成后可执行基础冒烟：
+
+```bash
+API_BASE_URL=http://127.0.0.1:8080 \
+SMOKE_PASSWORD=<smoke-user-password> \
+scripts/deployment-smoke.sh
+```
+
+抢活模块提供专项冒烟脚本。默认路径会验证 Claim Service 健康、验证码公开配置、Demo 按需生成，以及管理员创建、编辑、发布任务：
+
+```bash
+API_BASE_URL=http://127.0.0.1:8080 \
+SMOKE_PASSWORD=<smoke-user-password> \
+scripts/claiming-smoke.sh
+```
+
+本地或测试环境使用 `Captcha:VerifierProvider=m4-stub` 时，可以显式开启完整抢活判定、并发同职能、同用户二次抢剩余职能、公开 attempts 和管理员审计检查：
+
+```bash
+API_BASE_URL=http://127.0.0.1:8080 \
+SMOKE_PASSWORD=<smoke-user-password> \
+CLAIM_SMOKE_RUN_CLAIMS=1 \
+scripts/claiming-smoke.sh
+```
+
+生产环境使用真实阿里云验证码时，不要复用同一个 `captcha_verify_param`。如果要跑完整抢活路径，需要先从前端完成三次独立拼图验证并注入一次性参数：
+
+```bash
+API_BASE_URL=https://<public-api-domain> \
+SMOKE_PASSWORD=<smoke-user-password> \
+CLAIM_SMOKE_RUN_CLAIMS=1 \
+CLAIM_SMOKE_CAPTCHA_VERIFY_PARAM_1=<captcha-verify-param-1> \
+CLAIM_SMOKE_CAPTCHA_VERIFY_PARAM_2=<captcha-verify-param-2> \
+CLAIM_SMOKE_CAPTCHA_VERIFY_PARAM_3=<captcha-verify-param-3> \
+scripts/claiming-smoke.sh
+```
+
 ## 9. 手动部署指定镜像
 
 在服务器执行：
