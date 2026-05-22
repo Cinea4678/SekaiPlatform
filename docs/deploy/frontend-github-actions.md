@@ -23,10 +23,10 @@ ssh <deploy-user>@<server-host> \
 默认静态目录为：
 
 ```text
-/usr/local/nginx/html/sekai-platform
+/opt/sekai-platform-web/current
 ```
 
-脚本会把前端产物解包到同级 release 目录，并把静态目录切换为指向最新 release 的 symlink。首次执行时，如果静态目录已经是普通目录，会先移动到 `sekai-platform-backups/` 作为备份。
+脚本会把前端产物解包到同级 release 目录，并把静态目录切换为指向最新 release 的 symlink。生产环境 nginx 的 `root` 应指向这个静态目录，目录父级需要由部署用户可写。首次执行时，如果静态目录已经是普通目录，会先移动到 `current-backups/` 作为备份。
 
 本地验证脚本语法：
 
@@ -57,7 +57,7 @@ bash -n deploy/deploy-web-static
 | 类型 | Name | 默认值 |
 |---|---|---|
 | Variable | `SEKAI_WEB_DEPLOY_SCRIPT` | `/usr/local/bin/deploy-web-static` |
-| Variable | `SEKAI_WEB_ROOT` | `/usr/local/nginx/html/sekai-platform` |
+| Variable | `SEKAI_WEB_ROOT` | `/opt/sekai-platform-web/current` |
 
 ## 手动部署验证
 

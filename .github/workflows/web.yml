@@ -79,7 +79,7 @@ jobs:
       SEKAI_DEPLOY_SSH_KEY: ${{ secrets.SEKAI_DEPLOY_SSH_KEY }}
       SEKAI_DEPLOY_KNOWN_HOSTS: ${{ secrets.SEKAI_DEPLOY_KNOWN_HOSTS }}
       SEKAI_WEB_DEPLOY_SCRIPT: ${{ vars.SEKAI_WEB_DEPLOY_SCRIPT || '/usr/local/bin/deploy-web-static' }}
-      SEKAI_WEB_ROOT: ${{ vars.SEKAI_WEB_ROOT || '/usr/local/nginx/html/sekai-platform' }}
+      SEKAI_WEB_ROOT: ${{ vars.SEKAI_WEB_ROOT || '/opt/sekai-platform-web/current' }}
 
     steps:
       - name: Configure SSH

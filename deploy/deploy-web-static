@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-WEB_ROOT="${WEB_ROOT:-/usr/local/nginx/html/sekai-platform}"
+WEB_ROOT="${WEB_ROOT:-/opt/sekai-platform-web/current}"
 ARTIFACT="${ARTIFACT:-}"
 KEEP_RELEASES="${KEEP_RELEASES:-5}"
 DRY_RUN=0
@@ -13,7 +13,7 @@ Usage:
 
 Options:
   --artifact VALUE       Tar.gz archive containing the built frontend files.
-  --web-root VALUE       Static web root served by nginx. Default: /usr/local/nginx/html/sekai-platform.
+  --web-root VALUE       Static web root served by nginx. Default: /opt/sekai-platform-web/current.
   --keep-releases VALUE  Number of release directories to keep. Default: 5.
   --dry-run              Validate and unpack the artifact without switching the live web root.
   -h, --help             Show this help.
@@ -105,7 +105,8 @@ tmp_link="$web_parent/.${web_name}.next-$release_id"
 
 mkdir -p "$web_parent"
 if ! mkdir "$lock_dir" 2>/dev/null; then
-  printf 'Another web deployment is already running.\n' >&2
+  printf 'Cannot create deployment lock: %s\n' "$lock_dir" >&2
+  printf 'Another web deployment may be running, or the deploy user cannot write to the web root parent.\n' >&2
   exit 1
 fi
 
