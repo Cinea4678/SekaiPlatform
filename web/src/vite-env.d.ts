@@ -5,6 +5,10 @@ declare global {
     readonly env: ImportMetaEnv
   }
 
+  interface ImportMetaEnv {
+    readonly VITE_CLAIM_CAPTCHA_STUB_BYPASS?: string
+  }
+
   interface AliyunCaptchaConfig {
     region: string
     prefix: string

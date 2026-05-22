@@ -9,6 +9,7 @@ interface RouteAccessMeta {
   requiresAuth?: boolean
   requiresTenant?: boolean
   roles?: TenantRole[]
+  claimAudit?: boolean
 }
 
 declare module 'vue-router' {
@@ -108,6 +109,42 @@ const router = createRouter({
           },
         },
         {
+          path: 'claims',
+          name: 'ClaimTasks',
+          component: () => import('@/views/claiming/ClaimTasksView.vue'),
+          meta: {
+            title: '抢活大厅',
+            description: '查看任务倒计时、职能名额和当前领取人。',
+          },
+        },
+        {
+          path: 'claims/mine',
+          name: 'MyClaimAssignments',
+          component: () => import('@/views/claiming/MyClaimAssignmentsView.vue'),
+          meta: {
+            title: '我的抢活结果',
+            description: '查看当前账号已经抢到的任务职能。',
+          },
+        },
+        {
+          path: 'claims/attempts',
+          name: 'ClaimAttempts',
+          component: () => import('@/views/claiming/ClaimAttemptsView.vue'),
+          meta: {
+            title: '抢活记录',
+            description: '查看同租户所有任务的抢活尝试记录。',
+          },
+        },
+        {
+          path: 'claims/:taskId',
+          name: 'ClaimTaskDetail',
+          component: () => import('@/views/claiming/ClaimTaskDetailView.vue'),
+          meta: {
+            title: '抢活任务',
+            description: '查看任务详情并按志愿顺序抢活。',
+          },
+        },
+        {
           path: 'import/translations',
           name: 'ImportTranslations',
           component: () => import('@/views/PlaceholderView.vue'),
@@ -124,6 +161,27 @@ const router = createRouter({
             title: '租户用户',
             description: '邀请成员加入当前租户，并按职责授予访问权限。',
             roles: ['admin', 'super_admin'],
+          },
+        },
+        {
+          path: 'admin/claiming/tasks',
+          name: 'AdminClaimTasks',
+          component: () => import('@/views/claiming/AdminClaimTasksView.vue'),
+          meta: {
+            title: '抢活任务管理',
+            description: '创建、编辑、发布和取消抢活任务。',
+            roles: ['admin', 'super_admin'],
+          },
+        },
+        {
+          path: 'admin/claiming/attempts',
+          name: 'AdminClaimAttempts',
+          component: () => import('@/views/claiming/ClaimAttemptsView.vue'),
+          meta: {
+            title: '抢活审计日志',
+            description: '查看抢活尝试的管理员审计字段。',
+            roles: ['admin', 'super_admin'],
+            claimAudit: true,
           },
         },
         {

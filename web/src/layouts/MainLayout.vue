@@ -2,14 +2,18 @@
 import type { Component } from 'vue'
 import type { TenantRole } from '@/api/auth'
 import {
+  BadgeCheck,
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Database,
   FileUp,
   FolderOpen,
+  ListChecks,
   Search,
   ServerCog,
+  ShieldAlert,
   ShieldCheck,
   Users,
 } from 'lucide-vue-next'
@@ -34,8 +38,12 @@ const navigation: NavigationItem[] = [
   { name: '工作台', path: '/', icon: BookOpen },
   { name: '统一搜索', path: '/search', icon: Search },
   { name: '资产目录', path: '/assets', icon: FolderOpen },
+  { name: '抢活大厅', path: '/claims', icon: BadgeCheck },
+  { name: '抢活记录', path: '/claims/attempts', icon: ClipboardList },
   { name: '译文导入', path: '/import/translations', icon: FileUp },
   { name: '租户用户', path: '/admin/users', icon: Users, roles: ['admin', 'super_admin'] },
+  { name: '抢活任务', path: '/admin/claiming/tasks', icon: ListChecks, roles: ['admin', 'super_admin'] },
+  { name: '抢活审计', path: '/admin/claiming/attempts', icon: ShieldAlert, roles: ['admin', 'super_admin'] },
   { name: '同步任务', path: '/admin/sync', icon: ServerCog, roles: ['admin', 'super_admin'] },
   { name: '索引维护', path: '/admin/search-index', icon: ShieldCheck, roles: ['super_admin'] },
 ]
@@ -64,7 +72,13 @@ function isActive(path: string) {
     return route.path === '/'
   }
 
-  return route.path.startsWith(path)
+  if (path === '/claims') {
+    return route.path === '/claims'
+      || route.path === '/claims/mine'
+      || /^\/claims\/\d+$/.test(route.path)
+  }
+
+  return route.path === path || route.path.startsWith(`${path}/`)
 }
 
 onMounted(() => {

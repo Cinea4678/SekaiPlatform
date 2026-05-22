@@ -1,4 +1,5 @@
-import { getClaimCaptchaConfig, type ClaimCaptchaConfig } from '@/api/claiming'
+import type { ClaimCaptchaConfig } from '@/api/claiming'
+import { getClaimCaptchaConfig } from '@/api/claiming'
 
 export interface InitAliyunClaimCaptchaOptions {
   element: string
@@ -76,6 +77,19 @@ export async function initAliyunClaimCaptcha(
       showErrorTip: options.showErrorTip,
     })
   })
+}
+
+export async function preloadAliyunClaimCaptchaScript(): Promise<ClaimCaptchaConfig> {
+  const config = await getClaimCaptchaConfig()
+  if (config.provider === 'aliyun') {
+    await loadAliyunCaptchaScript(config)
+  }
+
+  return config
+}
+
+export function isLocalClaimCaptchaStubBypassEnabled() {
+  return import.meta.env.DEV && import.meta.env.VITE_CLAIM_CAPTCHA_STUB_BYPASS === 'true'
 }
 
 export function destroyAliyunClaimCaptcha(element: string, button: string) {

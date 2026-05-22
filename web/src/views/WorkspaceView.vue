@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
 import type { TenantRole } from '@/api/auth'
-import { FileUp, FolderOpen, Search, ShieldCheck } from 'lucide-vue-next'
+import { BadgeCheck, FileUp, FolderOpen, Search, ShieldCheck } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import AppFooter from '@/components/AppFooter.vue'
@@ -31,6 +31,7 @@ const recentAssets = computed(() => getRecentAssets(state.currentTenant?.id))
 const entries: WorkspaceEntry[] = [
   { title: '统一搜索', description: '搜索原文和已导入译文。', to: '/search', icon: Search },
   { title: '资产目录', description: '浏览剧情类型、剧情集和剧情。', to: '/assets', icon: FolderOpen },
+  { title: '抢活大厅', description: '查看任务开放时间和职能名额。', to: '/claims', icon: BadgeCheck },
   { title: '历史译文导入', description: '导入 JSON 译文版本。', to: '/import/translations', icon: FileUp },
   { title: '管理入口', description: '用户邀请、同步任务和索引维护。', to: '/admin/users', icon: ShieldCheck, roles: ['admin', 'super_admin'] },
 ]
