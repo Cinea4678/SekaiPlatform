@@ -22,16 +22,21 @@ internal static class ClaimingEndpoints
             SekaiInternalAuthDefaults.ClaimTasksReadScope);
 
         Secure(
-            app.MapGet("/internal/claiming/captcha/config", (IOptions<ClaimCaptchaOptions> options) =>
+            app.MapGet("/internal/claiming/captcha/config", (
+                IOptions<ClaimCaptchaOptions> options,
+                ClaimCaptchaSceneIdEncryptor sceneIdEncryptor) =>
             {
                 var value = options.Value;
+                var encryptedSceneId = sceneIdEncryptor.TryCreate();
                 return Results.Json(new ClaimCaptchaConfigResponse(
                     value.Provider,
                     value.Region,
                     value.Prefix,
                     value.SceneId,
                     value.ScriptUrl,
-                    value.Mode));
+                    value.Mode,
+                    encryptedSceneId?.Value,
+                    encryptedSceneId?.ExpiresAt));
             }),
             SekaiInternalAuthDefaults.ClaimCaptchaConfigReadScope);
 

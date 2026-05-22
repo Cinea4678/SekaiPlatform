@@ -415,7 +415,9 @@ internal sealed record ClaimCaptchaConfigResponse(
     [property: JsonPropertyName("prefix")] string Prefix,
     [property: JsonPropertyName("scene_id")] string SceneId,
     [property: JsonPropertyName("script_url")] string ScriptUrl,
-    [property: JsonPropertyName("mode")] string Mode);
+    [property: JsonPropertyName("mode")] string Mode,
+    [property: JsonPropertyName("encrypted_scene_id")] string? EncryptedSceneId,
+    [property: JsonPropertyName("encrypted_scene_id_expires_at")] DateTimeOffset? EncryptedSceneIdExpiresAt);
 
 /// <summary>
 /// Paginated response for public or administrator claim attempt reads.

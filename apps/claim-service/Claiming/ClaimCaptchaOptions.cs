@@ -1,7 +1,7 @@
 namespace SekaiPlatform.ClaimService.Claiming;
 
 /// <summary>
-/// Captures Aliyun captcha settings that are safe for the frontend initialization contract.
+/// Captures Aliyun captcha settings used by both frontend initialization and server-side verification.
 /// </summary>
 internal sealed class ClaimCaptchaOptions
 {
@@ -16,7 +16,7 @@ internal sealed class ClaimCaptchaOptions
     public string Provider { get; set; } = "aliyun";
 
     /// <summary>
-    /// Gets or sets the server-side verifier implementation. Milestone 4 uses <c>m4-stub</c>.
+    /// Gets or sets the server-side verifier implementation.
     /// </summary>
     public string VerifierProvider { get; set; } = "m4-stub";
 
@@ -49,4 +49,46 @@ internal sealed class ClaimCaptchaOptions
     /// Gets or sets the captcha display mode requested by the frontend.
     /// </summary>
     public string Mode { get; set; } = "popup";
+
+    /// <summary>
+    /// Gets or sets the RAM AccessKey ID used by the Aliyun server-side verifier.
+    /// </summary>
+    public string AccessKeyId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the RAM AccessKey secret used by the Aliyun server-side verifier.
+    /// </summary>
+    public string AccessKeySecret { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the server-side verification timeout.
+    /// </summary>
+    public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Gets or sets the Aliyun V3 encrypted mode key used only to generate encrypted scene IDs.
+    /// </summary>
+    public string EKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the encrypted scene ID lifetime in seconds.
+    /// </summary>
+    public int EncryptedSceneIdTtlSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Gets a bounded encrypted scene ID lifetime accepted by Aliyun V3 encrypted mode.
+    /// </summary>
+    public int BoundedEncryptedSceneIdTtlSeconds => Math.Clamp(EncryptedSceneIdTtlSeconds, 1, 86400);
+
+    /// <summary>
+    /// Gets a bounded SDK request timeout in milliseconds.
+    /// </summary>
+    public int BoundedRequestTimeoutMilliseconds
+    {
+        get
+        {
+            var timeout = RequestTimeout <= TimeSpan.Zero ? TimeSpan.FromSeconds(3) : RequestTimeout;
+            return (int)Math.Clamp(timeout.TotalMilliseconds, 1000, 30000);
+        }
+    }
 }

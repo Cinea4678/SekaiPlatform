@@ -101,6 +101,7 @@ Demo 任务：
 - 页面加载时配置 `AliyunCaptchaConfig.region` 和 `AliyunCaptchaConfig.prefix`。
 - 动态加载 `https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js`。
 - 使用 `initAliyunCaptcha` 初始化验证码。
+- 若服务端返回 `encrypted_scene_id`，初始化时同时传入 `EncryptedSceneId`，原始 `scene_id` 仅保留为兼容字段。
 - 一期默认 `region = "cn"`，仍允许通过环境配置覆盖为 `sgp`。
 - 验证场景在阿里云控制台配置为拼图验证。
 - 验证成功回调返回的 `captcha_verify_param` 必须原样传给服务端，不在前端或服务端改写。
@@ -112,6 +113,11 @@ Demo 任务：
 - 服务端请求传入 `CaptchaVerifyParam`。
 - 多场景时同时传入服务端配置的 `SceneId`，避免前端场景被篡改。
 - 使用 RAM 用户 AccessKey，不使用主账号 AccessKey。
+- 只有 `Body.Success == true` 且 `Body.Result.VerifyResult == true` 时视为验证码通过。
+- 同一个 `captcha_verify_param` 不做服务端重试，避免验证码重复提交类失败；SDK 异常或阿里云拒绝统一判定为 `captcha_failed`，用户需重新完成验证码。
+- 审计只保存 RequestId、Code、VerifyCode、CertifyID 和脱敏排障摘要，不保存验证码原始参数。
+
+Milestone 5 支持 V3 加密模式。Claim Service 使用 `Captcha:EKey` 生成 `encrypted_scene_id`：明文为 `sceneId&unixSeconds&ttlSeconds`，使用 AES-256-CBC + PKCS7 和随机 16 字节 IV 加密，接口返回 Base64(`IV + ciphertext`) 及过期时间。`Captcha:EKey`、RAM AccessKey、AccessKey Secret 不写入数据库、日志或前端响应。
 
 配置项：
 
@@ -126,8 +132,10 @@ Demo 任务：
 | `Captcha:AccessKeyId` | RAM 用户 AccessKey ID。 |
 | `Captcha:AccessKeySecret` | RAM 用户 AccessKey Secret。 |
 | `Captcha:RequestTimeout` | 服务端验签超时。 |
+| `Captcha:EKey` | 阿里云 V3 加密模式 ekey，仅用于生成 `encrypted_scene_id`。 |
+| `Captcha:EncryptedSceneIdTtlSeconds` | `encrypted_scene_id` 有效期秒数，默认 300。 |
 
-Milestone 4 临时口径：抢活提交仍必须携带非空 `captcha_verify_param`，Claim Service 将该参数放入瞬时队列 envelope 并传给可替换 verifier stub。服务端暂不接真实阿里云 SDK，stub 只记录 `M4_STUB_ACCEPTED` 等明确审计字段；真实二次验签在 Milestone 5 接入。
+本地和默认自动化测试继续使用 `Captcha:VerifierProvider = m4-stub`，以避免 CI 依赖真实云调用。生产环境设置 `Captcha:VerifierProvider = aliyun`，并通过环境变量注入 RAM AccessKey、AccessKey Secret 和 V3 ekey。真实阿里云 smoke 仅在显式提供环境变量和有效 `captcha_verify_param` 时手动执行。
 
 ## 状态刷新
 

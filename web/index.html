@@ -4,6 +4,79 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sekai Platform</title>
+    <script>
+      window.__sekaiLoadAliyunCaptchaScript = function (config) {
+        if (!config || !config.region || !config.prefix || !config.scriptUrl) {
+          return Promise.reject(new Error('Aliyun captcha config is incomplete.'));
+        }
+
+        window.AliyunCaptchaConfig = {
+          region: config.region,
+          prefix: config.prefix,
+        };
+
+        if (typeof window.initAliyunCaptcha === 'function') {
+          return Promise.resolve();
+        }
+
+        if (window.__sekaiAliyunCaptchaScriptPromise) {
+          return window.__sekaiAliyunCaptchaScriptPromise;
+        }
+
+        function resetScript(script) {
+          window.__sekaiAliyunCaptchaScriptPromise = null;
+          if (script && script.parentNode) {
+            script.parentNode.removeChild(script);
+          }
+        }
+
+        function resolveWhenReady(script, resolve, reject) {
+          if (typeof window.initAliyunCaptcha === 'function') {
+            script.dataset.sekaiAliyunCaptchaLoaded = 'true';
+            resolve();
+            return;
+          }
+
+          resetScript(script);
+          reject(new Error('Aliyun captcha initializer is unavailable after script load.'));
+        }
+
+        window.__sekaiAliyunCaptchaScriptPromise = new Promise(function (resolve, reject) {
+          var existingScript = document.querySelector('script[data-sekai-aliyun-captcha="true"]');
+          if (existingScript) {
+            if (existingScript.dataset.sekaiAliyunCaptchaLoaded === 'true') {
+              resetScript(existingScript);
+            } else {
+              existingScript.addEventListener('load', function () { resolveWhenReady(existingScript, resolve, reject); }, { once: true });
+              existingScript.addEventListener('error', function () {
+                resetScript(existingScript);
+                reject(new Error('Aliyun captcha script failed to load.'));
+              }, { once: true });
+              return;
+            }
+          }
+
+          if (typeof window.initAliyunCaptcha === 'function') {
+            resolve();
+            return;
+          }
+
+          var script = document.createElement('script');
+          script.type = 'text/javascript';
+          script.async = true;
+          script.src = config.scriptUrl;
+          script.dataset.sekaiAliyunCaptcha = 'true';
+          script.addEventListener('load', function () { resolveWhenReady(script, resolve, reject); }, { once: true });
+          script.addEventListener('error', function () {
+            resetScript(script);
+            reject(new Error('Aliyun captcha script failed to load.'));
+          }, { once: true });
+          document.head.appendChild(script);
+        });
+
+        return window.__sekaiAliyunCaptchaScriptPromise;
+      };
+    </script>
   </head>
   <body>
     <div id="app"></div>

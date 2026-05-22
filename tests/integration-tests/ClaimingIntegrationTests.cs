@@ -13,10 +13,13 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using SekaiPlatform.Database;
 using SekaiPlatform.Shared.Web.Auth;
 using SekaiPlatform.Shared.Web.Http;
 using AuthServiceProgram = AuthService::Program;
+using ClaimService::SekaiPlatform.ClaimService.Claiming;
 using ClaimServiceProgram = ClaimService::Program;
 
 namespace SekaiPlatform.IntegrationTests;
@@ -220,6 +223,8 @@ public sealed class ClaimingIntegrationTests
         Assert.Equal("aliyun", captchaJson.RootElement.GetProperty("provider").GetString());
         Assert.Equal("cn", captchaJson.RootElement.GetProperty("region").GetString());
         Assert.Equal("test-captcha-prefix", captchaJson.RootElement.GetProperty("prefix").GetString());
+        Assert.Equal(JsonValueKind.Null, captchaJson.RootElement.GetProperty("encrypted_scene_id").ValueKind);
+        Assert.Equal(JsonValueKind.Null, captchaJson.RootElement.GetProperty("encrypted_scene_id_expires_at").ValueKind);
 
         using var tasks = await SendClaimInternalAsync(
             client,
@@ -791,7 +796,7 @@ public sealed class ClaimingIntegrationTests
             .First(item => item.GetProperty("attempt_id").GetInt64() == firstClaimJson.RootElement.GetProperty("attempt_id").GetInt64());
         Assert.Equal("203.0.113.10", auditAttempt.GetProperty("client_ip").GetString());
         Assert.Equal("M4_STUB_ACCEPTED", auditAttempt.GetProperty("captcha_code").GetString());
-        Assert.Contains("Milestone 4 captcha stub", auditAttempt.GetProperty("diagnostic_summary").GetString());
+        Assert.Contains("Local captcha stub accepted", auditAttempt.GetProperty("diagnostic_summary").GetString());
     }
 
     /// <summary>
@@ -972,6 +977,247 @@ public sealed class ClaimingIntegrationTests
         Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
         var json = await ReadJsonAsync(claim);
         Assert.Equal(ClaimAttemptResults.NotUnlocked, json.RootElement.GetProperty("result").GetString());
+    }
+
+    /// <summary>
+    /// Verifies the captcha config endpoint emits fresh encrypted scene IDs without exposing the key.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceCaptchaConfig_ReturnsEncryptedSceneIdWhenEKeyIsConfigured()
+    {
+        var userContext = await GetNormalUserContextAsync();
+        await using var claimFactory = new ClaimServiceFactory(
+            fixture.ConnectionString,
+            CreateAliyunVerifierConfiguration());
+        using var client = claimFactory.CreateClient();
+
+        using var first = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/captcha/config",
+            SekaiInternalAuthDefaults.ClaimCaptchaConfigReadScope,
+            userContext);
+        using var second = await SendClaimInternalAsync(
+            client,
+            "/internal/claiming/captcha/config",
+            SekaiInternalAuthDefaults.ClaimCaptchaConfigReadScope,
+            userContext);
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        var firstJson = await ReadJsonAsync(first);
+        var secondJson = await ReadJsonAsync(second);
+        var encryptedSceneId = firstJson.RootElement.GetProperty("encrypted_scene_id").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(encryptedSceneId));
+        Assert.NotEqual(encryptedSceneId, secondJson.RootElement.GetProperty("encrypted_scene_id").GetString());
+        Assert.True(firstJson.RootElement.GetProperty("encrypted_scene_id_expires_at").GetDateTimeOffset() > DateTimeOffset.UtcNow);
+        Assert.DoesNotContain(CreateTestEKey(), firstJson.RootElement.GetRawText(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies Aliyun provider success writes assignment and captcha audit fields through the fake SDK seam.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_UsesAliyunVerifierGatewayForSuccess()
+    {
+        var (normalContext, adminContext) = await CreateIsolatedTenantContextsAsync();
+        var (taskId, timingRoleId, _) = await SeedUnlockedClaimTaskAsync(normalContext);
+        var fakeGateway = new FakeAliyunCaptchaGateway(_ => new AliyunCaptchaGatewayResult(
+            true,
+            "aliyun-request-1",
+            "Success",
+            "ok",
+            true,
+            "T001",
+            "certify-1"));
+        await using var claimFactory = new ClaimServiceFactory(
+            fixture.ConnectionString,
+            CreateAliyunVerifierConfiguration(),
+            services =>
+            {
+                services.RemoveAll<IAliyunCaptchaGateway>();
+                services.AddSingleton<IAliyunCaptchaGateway>(fakeGateway);
+            });
+        using var client = claimFactory.CreateClient();
+
+        using var claim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{taskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "aliyun-token",
+                role_choices = new[] { new { task_role_id = timingRoleId, preference_order = 1 } }
+            });
+
+        Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+        var claimJson = await ReadJsonAsync(claim);
+        Assert.Equal(ClaimAttemptResults.Succeeded, claimJson.RootElement.GetProperty("result").GetString());
+        Assert.Equal(timingRoleId, claimJson.RootElement.GetProperty("assigned_task_role_id").GetInt64());
+        var request = Assert.Single(fakeGateway.Requests);
+        Assert.Equal("aliyun-token", request.CaptchaVerifyParam);
+        Assert.Equal("test-captcha-scene", request.SceneId);
+
+        using var audit = await SendClaimInternalAsync(
+            client,
+            $"/internal/claiming/admin/attempts?task_id={taskId}",
+            SekaiInternalAuthDefaults.ClaimAttemptsAuditReadScope,
+            adminContext);
+        Assert.Equal(HttpStatusCode.OK, audit.StatusCode);
+        var auditJson = await ReadJsonAsync(audit);
+        var attempt = Assert.Single(auditJson.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal("aliyun-request-1", attempt.GetProperty("captcha_request_id").GetString());
+        Assert.Equal("Success", attempt.GetProperty("captcha_code").GetString());
+        Assert.Equal("T001", attempt.GetProperty("captcha_verify_code").GetString());
+        Assert.Equal("certify-1", attempt.GetProperty("captcha_certify_id").GetString());
+        Assert.Contains("Aliyun captcha verification passed", attempt.GetProperty("diagnostic_summary").GetString());
+    }
+
+    /// <summary>
+    /// Verifies Aliyun provider verification failures keep choices unevaluated and do not assign roles.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_RejectsAliyunFailedVerification()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var (taskId, timingRoleId, _) = await SeedUnlockedClaimTaskAsync(normalContext);
+        await using var claimFactory = new ClaimServiceFactory(
+            fixture.ConnectionString,
+            CreateAliyunVerifierConfiguration(),
+            services =>
+            {
+                services.RemoveAll<IAliyunCaptchaGateway>();
+                services.AddSingleton<IAliyunCaptchaGateway>(new FakeAliyunCaptchaGateway(_ => new AliyunCaptchaGatewayResult(
+                    true,
+                    "aliyun-request-failed",
+                    "Success",
+                    "failed",
+                    false,
+                    "F001",
+                    "certify-failed")));
+            });
+        using var client = claimFactory.CreateClient();
+
+        using var claim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{taskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "aliyun-token-failed",
+                role_choices = new[] { new { task_role_id = timingRoleId, preference_order = 1 } }
+            });
+
+        Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+        var claimJson = await ReadJsonAsync(claim);
+        Assert.Equal(ClaimAttemptResults.CaptchaFailed, claimJson.RootElement.GetProperty("result").GetString());
+        var attemptId = claimJson.RootElement.GetProperty("attempt_id").GetInt64();
+
+        await using var dbContext = fixture.CreateDbContext();
+        Assert.Equal(0, await dbContext.ClaimAssignments.CountAsync(assignment => assignment.TaskRoleId == timingRoleId));
+        var choice = await dbContext.ClaimAttemptChoices.SingleAsync(item => item.AttemptId == attemptId);
+        Assert.Equal(ClaimAttemptChoiceResults.NotEvaluated, choice.Result);
+        var attempt = await dbContext.ClaimAttempts.SingleAsync(item => item.Id == attemptId);
+        Assert.Equal("aliyun-request-failed", attempt.CaptchaRequestId);
+        Assert.Equal("Success", attempt.CaptchaCode);
+        Assert.Equal("F001", attempt.CaptchaVerifyCode);
+        Assert.Equal("certify-failed", attempt.CaptchaCertifyId);
+        Assert.Contains("Aliyun captcha verification failed", attempt.Metadata, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verifies Aliyun SDK errors are audited as captcha failures without leaking raw captcha evidence.
+    /// </summary>
+    [Fact]
+    public async Task ClaimServiceClaimFlow_RejectsAliyunSdkExceptions()
+    {
+        var (normalContext, _) = await CreateIsolatedTenantContextsAsync();
+        var (taskId, timingRoleId, _) = await SeedUnlockedClaimTaskAsync(normalContext);
+        await using var claimFactory = new ClaimServiceFactory(
+            fixture.ConnectionString,
+            CreateAliyunVerifierConfiguration(),
+            services =>
+            {
+                services.RemoveAll<IAliyunCaptchaGateway>();
+                services.AddSingleton<IAliyunCaptchaGateway>(new FakeAliyunCaptchaGateway(_ => throw new InvalidOperationException("fake sdk fault")));
+            });
+        using var client = claimFactory.CreateClient();
+
+        using var claim = await SendClaimInternalAsync(
+            client,
+            HttpMethod.Post,
+            $"/internal/claiming/tasks/{taskId}/claim",
+            SekaiInternalAuthDefaults.ClaimAttemptsWriteScope,
+            normalContext,
+            new
+            {
+                captcha_verify_param = "aliyun-token-exception",
+                role_choices = new[] { new { task_role_id = timingRoleId, preference_order = 1 } }
+            });
+
+        Assert.Equal(HttpStatusCode.OK, claim.StatusCode);
+        var claimJson = await ReadJsonAsync(claim);
+        Assert.Equal(ClaimAttemptResults.CaptchaFailed, claimJson.RootElement.GetProperty("result").GetString());
+        var attemptId = claimJson.RootElement.GetProperty("attempt_id").GetInt64();
+
+        await using var dbContext = fixture.CreateDbContext();
+        var attempt = await dbContext.ClaimAttempts.SingleAsync(item => item.Id == attemptId);
+        Assert.Equal("ALIYUN_SDK_EXCEPTION", attempt.CaptchaCode);
+        Assert.DoesNotContain("aliyun-token-exception", attempt.Metadata, StringComparison.Ordinal);
+        Assert.Equal(0, await dbContext.ClaimAssignments.CountAsync(assignment => assignment.TaskRoleId == timingRoleId));
+    }
+
+    /// <summary>
+    /// Verifies the Aliyun SDK gateway fails fast when required production secrets are missing.
+    /// </summary>
+    [Fact]
+    public void AliyunCaptchaSdkGateway_RequiresProductionConfiguration()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            new AliyunCaptchaSdkGateway(Options.Create(new ClaimCaptchaOptions
+            {
+                VerifierProvider = "aliyun",
+                AccessKeyId = "test-access-key-id",
+                AccessKeySecret = "test-access-key-secret",
+                SceneId = "test-scene-id",
+                Endpoint = "captcha.cn-shanghai.aliyuncs.com",
+                EKey = string.Empty
+            })));
+    }
+
+    /// <summary>
+    /// Verifies captcha options validation covers frontend contract and Aliyun verifier settings.
+    /// </summary>
+    [Fact]
+    public void ClaimCaptchaOptionsValidator_RejectsInvalidFrontendAndVerifierConfiguration()
+    {
+        var validator = new ClaimCaptchaOptionsValidator();
+        var result = validator.Validate(null, new ClaimCaptchaOptions
+        {
+            Provider = "aliyun",
+            VerifierProvider = "aliyun",
+            Region = "sgp",
+            Prefix = "",
+            SceneId = "test-scene-id",
+            Endpoint = "captcha.cn-shanghai.aliyuncs.com",
+            ScriptUrl = "http://example.invalid/AliyunCaptcha.js",
+            Mode = "slide",
+            AccessKeyId = "test-access-key-id",
+            AccessKeySecret = "test-access-key-secret",
+            EKey = "not-base64",
+            EncryptedSceneIdTtlSeconds = 90000
+        });
+
+        Assert.True(result.Failed);
+        Assert.Contains(result.Failures, failure => failure.Contains("Captcha:Prefix", StringComparison.Ordinal));
+        Assert.Contains(result.Failures, failure => failure.Contains("Captcha:Endpoint", StringComparison.Ordinal));
+        Assert.Contains(result.Failures, failure => failure.Contains("Captcha:ScriptUrl", StringComparison.Ordinal));
+        Assert.Contains(result.Failures, failure => failure.Contains("Captcha:Mode", StringComparison.Ordinal));
+        Assert.Contains(result.Failures, failure => failure.Contains("Captcha:EKey", StringComparison.Ordinal));
+        Assert.Contains(result.Failures, failure => failure.Contains("Captcha:EncryptedSceneIdTtlSeconds", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -1381,6 +1627,24 @@ public sealed class ClaimingIntegrationTests
         Assert.Contains(SekaiInternalAuthDefaults.ClaimServiceActor, jwt.Audiences);
     }
 
+    private static Dictionary<string, string?> CreateAliyunVerifierConfiguration()
+    {
+        return new Dictionary<string, string?>
+        {
+            ["Captcha:VerifierProvider"] = "aliyun",
+            ["Captcha:AccessKeyId"] = "test-access-key-id",
+            ["Captcha:AccessKeySecret"] = "test-access-key-secret",
+            ["Captcha:EKey"] = CreateTestEKey(),
+            ["Captcha:EncryptedSceneIdTtlSeconds"] = "300",
+            ["Captcha:RequestTimeout"] = "00:00:03"
+        };
+    }
+
+    private static string CreateTestEKey()
+    {
+        return Convert.ToBase64String(Enumerable.Range(1, 32).Select(value => (byte)value).ToArray());
+    }
+
     /// <summary>
     /// Hosts Auth Service with test configuration and the shared database.
     /// </summary>
@@ -1403,7 +1667,10 @@ public sealed class ClaimingIntegrationTests
     /// <summary>
     /// Hosts Claim Service with test configuration and the shared database.
     /// </summary>
-    private sealed class ClaimServiceFactory(string connectionString) : WebApplicationFactory<ClaimServiceProgram>
+    private sealed class ClaimServiceFactory(
+        string connectionString,
+        IReadOnlyDictionary<string, string?>? configurationOverrides = null,
+        Action<IServiceCollection>? configureServices = null) : WebApplicationFactory<ClaimServiceProgram>
     {
         /// <summary>
         /// Injects integration-test configuration before Claim Service starts.
@@ -1418,7 +1685,33 @@ public sealed class ClaimingIntegrationTests
                 values["ClaimQueue:Provider"] = "memory";
                 values["ClaimQueue:HttpWaitTimeoutSeconds"] = "5";
                 configuration.AddInMemoryCollection(values);
+                if (configurationOverrides is not null)
+                {
+                    configuration.AddInMemoryCollection(configurationOverrides);
+                }
             });
+
+            if (configureServices is not null)
+            {
+                builder.ConfigureTestServices(configureServices);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Captures Aliyun verifier calls without reaching the real cloud service.
+    /// </summary>
+    private sealed class FakeAliyunCaptchaGateway(Func<string, AliyunCaptchaGatewayResult> handler) : IAliyunCaptchaGateway
+    {
+        public List<(string CaptchaVerifyParam, string SceneId)> Requests { get; } = [];
+
+        public Task<AliyunCaptchaGatewayResult> VerifyAsync(
+            string captchaVerifyParam,
+            string sceneId,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add((captchaVerifyParam, sceneId));
+            return Task.FromResult(handler(captchaVerifyParam));
         }
     }
 

@@ -226,12 +226,16 @@ Demo 流程：
 ### 5. 阿里云验证码
 
 - 引入 `AlibabaCloud.SDK.Captcha20230305`。
-- 封装 `AliyunCaptchaVerifier`。
-- 配置项包含 `Captcha:Region`、`Captcha:Prefix`、`Captcha:SceneId`、`Captcha:Endpoint`、RAM AccessKey 和超时。
+- 封装 `AliyunCaptchaVerifier`，并保留 `m4-stub` 作为本地和默认自动化测试 provider。
+- 配置项包含 `Captcha:VerifierProvider`、`Captcha:Region`、`Captcha:Prefix`、`Captcha:SceneId`、`Captcha:Endpoint`、RAM AccessKey、超时、`Captcha:EKey` 和 `Captcha:EncryptedSceneIdTtlSeconds`。
 - 服务端请求传入 `CaptchaVerifyParam` 和服务端配置的 `SceneId`。
+- 只有 `Body.Success == true` 且 `Body.Result.VerifyResult == true` 时判定通过。
+- 不重试同一个 `captcha_verify_param`；SDK 异常或阿里云拒绝统一落为 `captcha_failed`。
 - 验证场景在阿里云控制台配置为拼图验证。
 - 一期默认 `Captcha:Region = cn`，`Captcha:Endpoint = captcha.cn-shanghai.aliyuncs.com`，部署环境可覆盖。
-- 日志只记录 RequestId、Code、VerifyCode、CertifyID 和 trace ID，不记录原始 `captcha_verify_param`。
+- 使用 `Captcha:EKey` 按 AES-256-CBC + PKCS7 生成 `encrypted_scene_id`，验证码配置接口返回加密值和过期时间。
+- 日志只记录 RequestId、Code、VerifyCode、CertifyID、trace ID 和脱敏排障摘要，不记录原始 `captcha_verify_param`、ekey 或 AccessKey。
+- 真实阿里云 smoke 通过 `SEKAI_LIVE_ALIYUN_CAPTCHA=1` 和环境变量手动开启，不纳入默认 CI。
 
 ### 6. 抢活队列
 
@@ -262,14 +266,24 @@ Demo 流程：
 
 新增 `web/src/api/claiming.ts`：
 
+- 服务端时间。
+- 验证码配置，包含 `encrypted_scene_id` 和 `encrypted_scene_id_expires_at`。
 - 任务列表和任务详情。
 - 任务管理创建、编辑、发布、取消。
 - 抢活提交。
 - 我的抢活结果。
 - 抢活记录。
 - 管理员审计日志。
-- 服务端时间。
-- 验证码配置。
+
+Milestone 5 先实现验证码配置读取；完整任务列表、抢活提交和记录页面在后续前端里程碑继续补齐。
+
+### 1.1 验证码初始化
+
+- 在 `web/index.html` 放置全局 `__sekaiLoadAliyunCaptchaScript` loader。
+- loader 只接收业务页面传入的后端 config，不在页面加载时自动请求后端，避免登录页产生未授权请求。
+- loader 设置 `window.AliyunCaptchaConfig = { region, prefix }` 并只动态注入一次官方 JS。
+- 在 `web/src/lib/aliyunCaptcha.ts` 提供 `initAliyunClaimCaptcha`，统一传入 `SceneId`、可选 `EncryptedSceneId`、`mode`、元素选择器、按钮选择器和回调。
+- 成功回调只把 `captchaVerifyParam` 交给调用方，调用方再原样提交抢活接口。
 
 ### 2. 路由
 

@@ -100,7 +100,15 @@ CLAIM_CAPTCHA_REGION=cn
 CLAIM_CAPTCHA_PREFIX=<aliyun-captcha-prefix>
 CLAIM_CAPTCHA_SCENE_ID=<aliyun-captcha-scene-id>
 CLAIM_CAPTCHA_ENDPOINT=captcha.cn-shanghai.aliyuncs.com
+CLAIM_CAPTCHA_VERIFIER_PROVIDER=aliyun
+CLAIM_CAPTCHA_ACCESS_KEY_ID=<ram-access-key-id>
+CLAIM_CAPTCHA_ACCESS_KEY_SECRET=<ram-access-key-secret>
+CLAIM_CAPTCHA_REQUEST_TIMEOUT=00:00:03
+CLAIM_CAPTCHA_EKEY=<aliyun-v3-ekey>
+CLAIM_CAPTCHA_ENCRYPTED_SCENE_ID_TTL_SECONDS=300
 ```
+
+`CLAIM_CAPTCHA_EKEY` 是阿里云验证码 V3 加密模式使用的 ekey，不是 RAM AccessKey Secret；两者都只放在服务器环境变量或密钥系统中，不写入仓库。
 
 生成内部 token 密钥时，在本地或服务器执行：
 

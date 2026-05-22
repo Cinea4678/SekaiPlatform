@@ -153,6 +153,12 @@ services:
       Captcha__Prefix: ${CLAIM_CAPTCHA_PREFIX:-replace-with-aliyun-captcha-prefix}
       Captcha__SceneId: ${CLAIM_CAPTCHA_SCENE_ID:-replace-with-aliyun-captcha-scene-id}
       Captcha__Endpoint: ${CLAIM_CAPTCHA_ENDPOINT:-captcha.cn-shanghai.aliyuncs.com}
+      Captcha__VerifierProvider: ${CLAIM_CAPTCHA_VERIFIER_PROVIDER:-m4-stub}
+      Captcha__AccessKeyId: ${CLAIM_CAPTCHA_ACCESS_KEY_ID:-}
+      Captcha__AccessKeySecret: ${CLAIM_CAPTCHA_ACCESS_KEY_SECRET:-}
+      Captcha__RequestTimeout: ${CLAIM_CAPTCHA_REQUEST_TIMEOUT:-00:00:03}
+      Captcha__EKey: ${CLAIM_CAPTCHA_EKEY:-}
+      Captcha__EncryptedSceneIdTtlSeconds: ${CLAIM_CAPTCHA_ENCRYPTED_SCENE_ID_TTL_SECONDS:-300}
       InternalAuth__Issuer: ${INTERNAL_AUTH_ISSUER:-sekai-platform-internal}
       InternalAuth__Actor: claim-service
       InternalAuth__PublicKeys__api-service: ${API_SERVICE_INTERNAL_PUBLIC_KEY:-}

@@ -242,11 +242,13 @@ GET /api/search?keyword=...&page=1&page_size=20
   "prefix": "captcha-prefix",
   "scene_id": "captcha-scene-id",
   "script_url": "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js",
-  "mode": "popup"
+  "mode": "popup",
+  "encrypted_scene_id": "base64-iv-plus-ciphertext",
+  "encrypted_scene_id_expires_at": "2026-05-22T12:05:00Z"
 }
 ```
 
-一期默认 `region = "cn"`，服务端验签 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`，部署环境可以覆盖。验证码场景在阿里云控制台配置为拼图验证；服务端调用 `VerifyIntelligentCaptcha` 时传入 `CaptchaVerifyParam`，并传入服务端配置的 `SceneId`。Milestone 4 的 `Captcha:VerifierProvider` 为 `m4-stub`，真实阿里云 verifier 在 Milestone 5 接入。
+一期默认 `region = "cn"`，服务端验签 endpoint 默认 `captcha.cn-shanghai.aliyuncs.com`，部署环境可以覆盖。验证码场景在阿里云控制台配置为拼图验证；服务端调用 `VerifyIntelligentCaptcha` 时传入 `CaptchaVerifyParam`，并传入服务端配置的 `SceneId`。`encrypted_scene_id` 和 `encrypted_scene_id_expires_at` 在配置了 `Captcha:EKey` 时返回，否则为 `null`。接口不得返回 ekey、RAM AccessKey、AccessKey Secret 或原始验证码参数。
 
 ### 服务端时间
 
