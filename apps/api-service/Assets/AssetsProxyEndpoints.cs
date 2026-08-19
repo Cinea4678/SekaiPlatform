@@ -131,6 +131,23 @@ internal static class AssetsProxyEndpoints
             return await ForwardResponseAsync(response, cancellationToken);
         }).RequireAuthorization(SekaiAuthorizationPolicies.TenantSelected);
 
+        app.MapGet("/api/translation-versions", async Task<IResult> (
+            IHttpClientFactory httpClientFactory,
+            SekaiInternalTokenIssuer internalTokenIssuer,
+            ICurrentRequestContextAccessor contextAccessor,
+            HttpContext httpContext,
+            CancellationToken cancellationToken) =>
+        {
+            using var response = await SendAssetServiceAsync(
+                httpClientFactory,
+                internalTokenIssuer,
+                contextAccessor.GetCurrent(),
+                "/internal/translation-versions" + httpContext.Request.QueryString,
+                cancellationToken);
+
+            return await ForwardResponseAsync(response, cancellationToken);
+        }).RequireAuthorization(SekaiAuthorizationPolicies.TenantSelected);
+
         app.MapGet("/api/translation-versions/{translationVersionId:long}", async Task<IResult> (
             long translationVersionId,
             IHttpClientFactory httpClientFactory,
